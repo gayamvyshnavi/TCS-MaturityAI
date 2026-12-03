@@ -3,6 +3,8 @@
 import React, { Suspense, useEffect, useState, useRef } from 'react';
 import { useAuth } from '../AuthContext';
 import { useRouter, useSearchParams } from 'next/navigation';
+import VideoGuidelines from '../components/VideoGuidelines';
+import { validateVideoFile, extractSpeechAudioBlob } from '../../lib/audioExtractor';
 
 const FRAMEWORK_META = {
   SDLC: {
@@ -41,6 +43,14 @@ function AssessmentInner() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hasStarted, setHasStarted] = useState(false);
   const [fullscreenSupported, setFullscreenSupported] = useState(true);
+  const [assessmentMode, setAssessmentMode] = useState('video'); // 'video' | 'manual'
+  const [customProjectName, setCustomProjectName] = useState('');
+  const [selectedVideo, setSelectedVideo] = useState(null); // { file, durationSec }
+  const [guidelinesAck, setGuidelinesAck] = useState(false);
+  const [videoError, setVideoError] = useState(null);
+  const [processingStage, setProcessingStage] = useState(null); // 'extracting' | 'analyzing' | 'generating'
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef(null);
   const autoPickedRef = useRef(false);
 
   // Derived from chosen framework
@@ -240,7 +250,78 @@ function AssessmentInner() {
     const meta = FRAMEWORK_META[fw];
     setCurrentArea(meta.areas[0]);
     setExpandedAreas({ [meta.areas[0]]: true });
-    await loadQuestions(fw);
+    setSelectedVideo(null);
+    setVideoError(null);
+    setGuidelinesAck(false);
+    if (assessmentMode === 'manual') {
+      await loadQuestions(fw);
+    }
+  };
+
+  const handleSwitchToManual = async () => {
+    setAssessmentMode('manual');
+    if (framework && questions.length === 0) {
+      await loadQuestions(framework);
+    }
+  };
+
+  const handleVideoFileSelection = async (file) => {
+    setVideoError(null);
+    if (!file) return;
+    const validation = await validateVideoFile(file);
+    if (!validation.valid) {
+      setSelectedVideo(null);
+      setVideoError(validation.error);
+      return;
+    }
+    setSelectedVideo({ file, durationSec: validation.durationSec });
+  };
+
+  const handleVideoAssessmentSubmit = async () => {
+    if (!selectedVideo?.file) {
+      setVideoError('Please select or drop your walkthrough video first.');
+      return;
+    }
+    if (!guidelinesAck) {
+      setVideoError('Please confirm you have reviewed the pre-upload guidelines.');
+      return;
+    }
+
+    setVideoError(null);
+    try {
+      setProcessingStage('extracting');
+      const { blob, filename } = await extractSpeechAudioBlob(
+        selectedVideo.file,
+        selectedVideo.durationSec
+      );
+
+      setProcessingStage('analyzing');
+      const formData = new FormData();
+      formData.append('audio', blob, filename);
+      formData.append('framework', framework);
+      formData.append(
+        'projectName',
+        customProjectName.trim() || fwMeta.label
+      );
+
+      const res = await fetch('/api/assessments/from-audio', {
+        method: 'POST',
+        body: formData,
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.message || 'Failed to evaluate video assessment.');
+      }
+
+      setProcessingStage('generating');
+      exitFullscreen();
+      router.push(`/report/${data.assessment.id}`);
+    } catch (err) {
+      console.error('[VideoAssessment] Error:', err);
+      setProcessingStage(null);
+      setVideoError(err.message || 'Error processing video. Please try again.');
+    }
   };
 
   // ─── Derived state ────────────────────────────────────────────────────────
@@ -546,7 +627,7 @@ function AssessmentInner() {
     );
   }
 
-  if (loading) {
+  if (loading && assessmentMode === 'manual') {
     return (
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100vh', background: 'var(--bg-primary)' }}>
         <div style={{ textAlign: 'center' }}>
@@ -557,7 +638,239 @@ function AssessmentInner() {
     );
   }
 
-  // ─── FULLSCREEN GATE: Only allow access in fullscreen ────────────────────
+  // ─── GUIDED VIDEO ASSESSMENT MODE (default before assessment starts) ──────
+  if (assessmentMode === 'video') {
+    const stageMessages = {
+      extracting: {
+        title: 'Optimizing Audio Track…',
+        desc: 'Extracting speech audio from your video locally so upload is fast and lightweight.',
+      },
+      analyzing: {
+        title: 'Analyzing Walkthrough & Mapping Criteria…',
+        desc: 'Evaluating your recording across all 5 maturity domains in the backend.',
+      },
+      generating: {
+        title: 'Finalizing Maturity Score Report…',
+        desc: 'Redirecting directly to your assessment report.',
+      },
+    };
+    const activeStage = processingStage ? stageMessages[processingStage] : null;
+    const formatDuration = (sec) => {
+      if (!sec) return 'Duration detected on upload';
+      const mins = Math.floor(sec / 60);
+      const rem = Math.round(sec % 60);
+      return `${mins}:${String(rem).padStart(2, '0')} min`;
+    };
+
+    return (
+      <div style={{ maxWidth: '960px', margin: '0 auto', padding: '28px 20px 60px', fontFamily: 'var(--font-sans)' }}>
+        {/* Header */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '20px' }}>
+          <div>
+            <div style={{ fontSize: '0.7rem', fontWeight: 800, letterSpacing: '0.12em', color: fwMeta.color, textTransform: 'uppercase', marginBottom: '4px' }}>
+              {fwMeta.label} · Automated Video Evaluation
+            </div>
+            <h1 style={{ fontSize: '1.65rem', fontWeight: 900, color: 'var(--text-primary)', letterSpacing: '-0.03em', margin: 0 }}>
+              Upload Assessment Walkthrough
+            </h1>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+            <button
+              type="button"
+              onClick={() => { setFramework(null); setSelectedVideo(null); setVideoError(null); }}
+              style={{
+                background: 'transparent', border: '1px solid var(--border-subtle)',
+                color: 'var(--text-secondary)', borderRadius: '8px', padding: '7px 12px',
+                fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer',
+              }}
+            >
+              Switch Framework
+            </button>
+            <button
+              type="button"
+              onClick={() => router.push('/dashboard')}
+              style={{
+                background: 'transparent', border: '1px solid var(--border-subtle)',
+                color: 'var(--text-muted)', borderRadius: '8px', padding: '7px 12px',
+                fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer',
+              }}
+            >
+              ← Dashboard
+            </button>
+          </div>
+        </div>
+
+        {/* Pre-Upload Guidelines */}
+        <VideoGuidelines framework={framework} accentColor={fwMeta.color} />
+
+        {/* Upload & Submit Card */}
+        <div style={{
+          background: 'var(--bg-card)',
+          border: '1px solid var(--border-subtle)',
+          borderRadius: '16px',
+          padding: '24px',
+          boxShadow: '0 8px 32px rgba(0,0,0,0.12)',
+        }}>
+          <div style={{ marginBottom: '18px' }}>
+            <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--text-muted)', marginBottom: '6px' }}>
+              Project / Team Name (Optional)
+            </label>
+            <input
+              type="text"
+              className="form-control"
+              placeholder={`e.g. Payments Platform (${fwMeta.label})`}
+              value={customProjectName}
+              onChange={(e) => setCustomProjectName(e.target.value)}
+              disabled={Boolean(processingStage)}
+              style={{ maxWidth: '440px', fontSize: '0.88rem' }}
+            />
+          </div>
+
+          {/* Dropzone */}
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="video/mp4,video/webm,video/quicktime,video/x-matroska,audio/*"
+            style={{ display: 'none' }}
+            onChange={(e) => handleVideoFileSelection(e.target.files?.[0])}
+            disabled={Boolean(processingStage)}
+          />
+          <div
+            onClick={() => { if (!processingStage) fileInputRef.current?.click(); }}
+            onDragOver={(e) => { e.preventDefault(); if (!processingStage) setDragActive(true); }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              if (!processingStage) handleVideoFileSelection(e.dataTransfer.files?.[0]);
+            }}
+            style={{
+              border: `2px dashed ${dragActive ? fwMeta.color : selectedVideo ? '#10b981' : 'var(--border-subtle)'}`,
+              background: dragActive ? `${fwMeta.color}0d` : selectedVideo ? 'rgba(16,185,129,0.05)' : 'var(--bg-elevated)',
+              borderRadius: '14px',
+              padding: '32px 20px',
+              textAlign: 'center',
+              cursor: processingStage ? 'not-allowed' : 'pointer',
+              transition: 'all 0.2s ease',
+              marginBottom: '16px',
+            }}
+          >
+            <span className="material-icons" style={{ fontSize: '2.5rem', color: selectedVideo ? '#10b981' : fwMeta.color, marginBottom: '8px' }}>
+              {selectedVideo ? 'check_circle' : 'cloud_upload'}
+            </span>
+            {selectedVideo ? (
+              <div>
+                <div style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '4px' }}>
+                  {selectedVideo.file.name}
+                </div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                  {(selectedVideo.file.size / (1024 * 1024)).toFixed(2)} MB · {formatDuration(selectedVideo.durationSec)} · Click to replace video
+                </div>
+              </div>
+            ) : (
+              <div>
+                <div style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '4px' }}>
+                  Click to choose a video or drag &amp; drop here
+                </div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                  Supports .mp4, .webm, .mov (or .mp3 / .wav) up to 250 MB
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Guidelines Confirmation */}
+          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer', marginBottom: '18px', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+            <input
+              type="checkbox"
+              checked={guidelinesAck}
+              onChange={(e) => setGuidelinesAck(e.target.checked)}
+              disabled={Boolean(processingStage)}
+              style={{ marginTop: '3px' }}
+            />
+            <span>
+              I have reviewed the guidelines above and confirmed my video clearly covers the 5 {framework} domains, tools used, and AI adoption depth.
+            </span>
+          </label>
+
+          {videoError && (
+            <div style={{
+              background: 'rgba(239,68,68,0.08)',
+              border: '1px solid rgba(239,68,68,0.35)',
+              color: '#f87171',
+              borderRadius: '10px',
+              padding: '12px 14px',
+              fontSize: '0.82rem',
+              marginBottom: '16px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+            }}>
+              <span className="material-icons" style={{ fontSize: '1.1rem', flexShrink: 0 }}>error_outline</span>
+              <span>{videoError}</span>
+            </div>
+          )}
+
+          {activeStage ? (
+            <div style={{
+              background: `${fwMeta.color}10`,
+              border: `1px solid ${fwMeta.color}35`,
+              borderRadius: '12px',
+              padding: '18px 20px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '14px',
+            }}>
+              <div className="spinner-border spinner-border-sm" role="status" style={{ color: fwMeta.color, flexShrink: 0 }} />
+              <div>
+                <div style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--text-primary)' }}>{activeStage.title}</div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>{activeStage.desc}</div>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+              <button
+                type="button"
+                onClick={handleVideoAssessmentSubmit}
+                disabled={!selectedVideo || !guidelinesAck}
+                className="btn-premium"
+                style={{
+                  padding: '12px 24px',
+                  fontSize: '0.92rem',
+                  background: fwMeta.color,
+                  borderColor: fwMeta.color,
+                  opacity: (!selectedVideo || !guidelinesAck) ? 0.55 : 1,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                }}
+              >
+                <span className="material-icons" style={{ fontSize: '1.15rem' }}>auto_awesome</span>
+                Upload Video &amp; Generate Report →
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSwitchToManual}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text-muted)',
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                  textDecoration: 'underline',
+                }}
+              >
+                Prefer manual questionnaire instead?
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ─── FULLSCREEN GATE: Only allow access in fullscreen (manual mode) ─────
   if (fullscreenSupported && !isFullscreen) {
     if (hasStarted) {
       return (

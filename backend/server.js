@@ -1101,6 +1101,7 @@ import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
+import multer from 'multer';
 import {
   getUsers,
   createUser,
@@ -1124,6 +1125,9 @@ import {
   updateReport,
   getLatestReport,
   getReportById,
+  saveAssessmentTranscript,
+  getAssessmentTranscripts,
+  getAssessmentTranscriptByAssessmentId,
   testDbConnection,
 } from './db.js';
 import { getUserIdFromRequest, signToken } from './auth.js';
@@ -1133,9 +1137,29 @@ import {
   classifyMaturityLevel,
   PROMPT_VERSION,
 } from './frameworkConfig.js';
+import { transcribeAudioBuffer, WhisperServiceError } from './whisperService.js';
+import { mapTranscriptToAssessment } from './transcriptMapper.js';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
+
+// In-memory upload handler sized to fit Vercel Serverless 4.5 MB request payload limit
+const audioUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 4.5 * 1024 * 1024 },
+});
+
+function handleAudioUpload(req, res, next) {
+  audioUpload.single('audio')(req, res, (err) => {
+    if (!err) return next();
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({
+        message: 'Extracted audio exceeds the 4.5 MB Vercel upload limit. Please record a shorter walkthrough (under 12 minutes).',
+      });
+    }
+    return res.status(400).json({ message: err.message || 'Invalid audio upload' });
+  });
+}
 
 // ── Rate Limiters ────────────────────────────────────────────────────
 const aiRateLimit = rateLimit({
@@ -2053,6 +2077,277 @@ async function callAIForReport(prompt, settings) {
   return { text: null, model: 'none' };
 }
 
+// Shared helper: compute strengths/gaps, generate AI or expert report, and persist to assessment_reports
+async function generateAndPersistReport({ assessmentId, framework, scores, answers, questions, settings, fwCfg }) {
+  const strengths = {};
+  const gaps = {};
+  for (const area of fwCfg.areas) {
+    strengths[area] = [];
+    gaps[area] = [];
+  }
+
+  questions.forEach(q => {
+    const ans = answers[q.id] || answers[String(q.id)];
+    if (ans && ans.level !== null && ans.level !== undefined) {
+      const lvl = parseInt(ans.level, 10);
+      if (!isNaN(lvl)) {
+        if (lvl >= 3) strengths[q.area]?.push(q.practice);
+        else if (lvl <= 1) gaps[q.area]?.push(q.practice);
+      }
+    }
+  });
+
+  const activeProvider = settings.activeAIProvider || 'expert';
+
+  if (activeProvider === 'expert') {
+    console.log('[Report] Expert mode selected');
+    const fallbackReport = buildFallbackReport(framework, scores, strengths, gaps, fwCfg);
+    let reportId = null;
+    if (assessmentId) {
+      try {
+        const rec = await createReport(assessmentId, PROMPT_VERSION);
+        await updateReport(rec.id, { generation_status: 'fallback', report_json: fallbackReport, provider: 'expert', model: 'rule-based' });
+        await updateAssessmentRemarks(assessmentId, JSON.stringify(fallbackReport), 'expert');
+        reportId = rec.id;
+      } catch (e) { console.warn('[Report] Could not persist expert report:', e.message); }
+    }
+    return { remarks: fallbackReport, provider: 'expert', reportId };
+  }
+
+  const keyMap = {
+    openai: process.env.OPENAI_API_KEY || settings.apiKeys?.openai,
+    gemini: process.env.GEMINI_API_KEY || settings.apiKeys?.gemini,
+    claude: process.env.CLAUDE_API_KEY || settings.apiKeys?.claude,
+    ollama: true,
+  };
+  if (!keyMap[activeProvider]) {
+    console.warn(`[Report] ${activeProvider} selected but no API key configured — using expert fallback`);
+    const fallbackReport = buildFallbackReport(framework, scores, strengths, gaps, fwCfg);
+    return { remarks: fallbackReport, provider: 'expert-fallback', reportId: null };
+  }
+
+  let reportRecord = null;
+  if (assessmentId) {
+    try {
+      reportRecord = await createReport(assessmentId, PROMPT_VERSION);
+      await updateReport(reportRecord.id, { generation_status: 'generating' });
+    } catch (e) { console.warn('[Report] Could not create report record:', e.message); }
+  }
+
+  const prompt = fwCfg.buildPrompt(scores, strengths, gaps);
+  let aiResult = { text: null, model: null };
+  try {
+    console.log(`[Report] Calling ${activeProvider} with unified prompt...`);
+    aiResult = await callAIForReport(prompt, settings);
+  } catch (e) { console.error('[Report] AI call error:', e); }
+
+  let reportJson = null;
+  if (aiResult.text) {
+    let attempt = 0;
+    while (attempt < 2 && !reportJson) {
+      try {
+        let cleaned = aiResult.text.trim();
+        if (cleaned.startsWith('```')) {
+          cleaned = cleaned.replace(/^```[a-z]*\n?/, '').replace(/```$/, '').trim();
+        }
+        const parsed = JSON.parse(cleaned);
+        if (validateReportJson(parsed, fwCfg.areas)) {
+          reportJson = parsed;
+        } else {
+          console.warn('[Report] AI JSON failed validation, attempt', attempt + 1);
+        }
+      } catch (e) {
+        console.warn('[Report] JSON parse failed, attempt', attempt + 1, e.message);
+      }
+      attempt++;
+      if (!reportJson && attempt < 2) {
+        try { aiResult = await callAIForReport(prompt, settings); } catch (_) {}
+      }
+    }
+  }
+
+  if (!reportJson) {
+    console.warn('[Report] AI output invalid or empty — using expert fallback');
+    reportJson = buildFallbackReport(framework, scores, strengths, gaps, fwCfg);
+    if (reportRecord) {
+      try {
+        await updateReport(reportRecord.id, { generation_status: 'fallback', report_json: reportJson, provider: 'expert-fallback', model: aiResult.model || 'unknown' });
+        await updateAssessmentRemarks(assessmentId, JSON.stringify(reportJson), 'expert-fallback');
+      } catch (_) {}
+    }
+    return { remarks: reportJson, provider: 'expert-fallback', reportId: reportRecord?.id || null };
+  }
+
+  if (reportRecord) {
+    try {
+      await updateReport(reportRecord.id, {
+        generation_status: 'completed',
+        report_json: reportJson,
+        provider: activeProvider,
+        model: aiResult.model || activeProvider,
+        prompt_version: PROMPT_VERSION,
+      });
+      await updateAssessmentRemarks(assessmentId, JSON.stringify(reportJson), activeProvider);
+    } catch (e) { console.warn('[Report] Could not persist completed report:', e.message); }
+  }
+
+  console.log(`[Report] Successfully generated ${framework} report via ${activeProvider}`);
+  return { remarks: reportJson, provider: activeProvider, reportId: reportRecord?.id || null };
+}
+
+// POST /api/assessments/from-audio — Transcribe audio via free Whisper, map to questions, score, and generate report
+app.post('/api/assessments/from-audio', requireAuth, aiRateLimit, handleAudioUpload, async (req, res) => {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ message: 'Audio file is required.' });
+    }
+
+    const framework = String(req.body?.framework || 'SDLC').toUpperCase();
+    if (!VALID_FRAMEWORKS.includes(framework)) {
+      return res.status(400).json({ message: `Invalid framework. Valid options: ${VALID_FRAMEWORKS.join(', ')}` });
+    }
+
+    const fwCfg = getFrameworkConfig(framework);
+    const projectName = String(req.body?.projectName || `${fwCfg.name} Assessment`).trim() || `${fwCfg.name} Assessment`;
+
+    // 1. Transcribe via free-tier Whisper (transcript remains strictly in backend memory)
+    const transcript = await transcribeAudioBuffer(req.file.buffer, {
+      filename: req.file.originalname,
+      mimeType: req.file.mimetype,
+    });
+
+    // 2. Load framework questions and AI settings
+    const [questions, settings] = await Promise.all([
+      getQuestions(framework),
+      getSettings(),
+    ]);
+
+    if (!questions || questions.length === 0) {
+      return res.status(400).json({ message: `No questions configured for framework ${framework}.` });
+    }
+
+    // 3. Map transcript to questions and compute deterministic scores
+    const mapped = await mapTranscriptToAssessment({
+      transcriptText: transcript.text,
+      segments: transcript.segments,
+      questions,
+      fwCfg,
+      settings,
+      callAI: callAIForReport,
+    });
+
+    if (mapped.insufficientCoverage) {
+      return res.status(422).json({
+        code: 'INSUFFICIENT_COVERAGE',
+        message: `Your recording did not clearly cover enough ${framework} domains. Please review the pre-upload guidelines and mention the 5 ${framework} areas, tools used, and AI usage depth.`,
+      });
+    }
+
+    // 4. Persist assessment with mapped answers and computed scores
+    const saved = await saveAssessment({
+      userId: req.user.id,
+      userEmail: req.user.email,
+      projectName,
+      framework,
+      answers: mapped.answers,
+      scores: mapped.scores,
+      overallScore: mapped.overallScore,
+      remarks: null,
+    });
+
+    // 4b. Persist raw transcript to backend/admin-only table for reference & verification
+    try {
+      await saveAssessmentTranscript({
+        assessmentId: saved.id,
+        framework,
+        transcriptText: transcript.text,
+        segmentsJson: transcript.segments,
+        whisperProvider: transcript.provider,
+        whisperModel: transcript.model,
+      });
+    } catch (transcriptErr) {
+      console.warn('[VideoAssessment] Could not persist transcript to assessment_transcripts:', transcriptErr.message);
+    }
+
+    // 5. Generate and persist executive report immediately so /report/[id] renders right away
+    let reportResult = null;
+    try {
+      reportResult = await generateAndPersistReport({
+        assessmentId: saved.id,
+        framework,
+        scores: mapped.scores,
+        answers: mapped.answers,
+        questions,
+        settings,
+        fwCfg,
+      });
+      if (reportResult?.remarks) {
+        saved.remarks = JSON.stringify(reportResult.remarks);
+      }
+    } catch (reportErr) {
+      console.warn('[VideoAssessment] Report pre-generation deferred to report page:', reportErr.message);
+    }
+
+    // Never include transcript text or segments in any response
+    return res.status(201).json({
+      message: 'Assessment evaluated and report generated successfully.',
+      assessment: saved,
+      coverageStats: mapped.coverageStats,
+      mappingMode: mapped.mappingMode,
+      reportId: reportResult?.reportId || null,
+    });
+  } catch (error) {
+    if (error instanceof WhisperServiceError) {
+      return res.status(error.status).json({ code: error.code, message: error.message });
+    }
+    console.error('Video Assessment API Error:', error);
+    return res.status(500).json({ message: 'Failed to process video assessment. Please try again.' });
+  }
+});
+
+// GET /api/admin/transcripts — Admin-only audit view of stored Whisper transcripts
+app.get('/api/admin/transcripts', requireAdmin, async (req, res) => {
+  try {
+    const [transcripts, assessments] = await Promise.all([
+      getAssessmentTranscripts(req.query.limit || 50),
+      getAssessments(null),
+    ]);
+
+    const assessmentMap = new Map((assessments || []).map((a) => [a.id, a]));
+    const enriched = transcripts.map((t) => {
+      const asm = assessmentMap.get(t.assessmentId);
+      return {
+        ...t,
+        projectName: asm?.projectName || '',
+        userEmail: asm?.userEmail || '',
+        overallScore: asm?.overallScore ?? null,
+      };
+    });
+
+    return res.json({ transcripts: enriched, tableMissing: false });
+  } catch (error) {
+    if (/assessment_transcripts|PGRST205|42P01|schema cache/i.test(error.message || '')) {
+      return res.json({ transcripts: [], tableMissing: true });
+    }
+    console.error('Admin Transcripts GET Error:', error);
+    return res.status(500).json({ message: 'Server error loading transcripts' });
+  }
+});
+
+// GET /api/admin/transcripts/:assessmentId — Admin-only single transcript lookup
+app.get('/api/admin/transcripts/:assessmentId', requireAdmin, async (req, res) => {
+  try {
+    const transcript = await getAssessmentTranscriptByAssessmentId(req.params.assessmentId);
+    if (!transcript) {
+      return res.status(404).json({ message: 'Transcript not found for this assessment' });
+    }
+    return res.json({ transcript });
+  } catch (error) {
+    console.error('Admin Transcript Detail GET Error:', error);
+    return res.status(500).json({ message: 'Server error loading transcript' });
+  }
+});
+
 // POST /api/remarks — authenticated, rate-limited, framework-aware, structured JSON output
 app.post('/api/remarks', requireAuth, aiRateLimit, async (req, res) => {
   const body = req.body || {};
@@ -2090,125 +2385,16 @@ app.post('/api/remarks', requireAuth, aiRateLimit, async (req, res) => {
 
   try {
     const [questions, settings] = await Promise.all([getQuestions(framework), getSettings()]);
-
-    // Build strengths/gaps from answers
-    const strengths = {};
-    const gaps = {};
-    for (const area of fwCfg.areas) { strengths[area] = []; gaps[area] = []; }
-
-    questions.forEach(q => {
-      const ans = answers[q.id] || answers[String(q.id)];
-      if (ans && ans.level !== null && ans.level !== undefined) {
-        const lvl = parseInt(ans.level);
-        if (!isNaN(lvl)) {
-          if (lvl >= 3) strengths[q.area]?.push(q.practice);
-          else if (lvl <= 1) gaps[q.area]?.push(q.practice);
-        }
-      }
+    const result = await generateAndPersistReport({
+      assessmentId,
+      framework,
+      scores,
+      answers,
+      questions,
+      settings,
+      fwCfg,
     });
-
-    const activeProvider = settings.activeAIProvider || 'expert';
-
-    // --- Expert/rule-based mode ---
-    if (activeProvider === 'expert') {
-      console.log('[Report] Expert mode selected');
-      const fallbackReport = buildFallbackReport(framework, scores, strengths, gaps, fwCfg);
-
-      // Persist to assessment_reports if we have an assessmentId
-      let reportId = null;
-      if (assessmentId) {
-        try {
-          const rec = await createReport(assessmentId, PROMPT_VERSION);
-          await updateReport(rec.id, { generation_status: 'fallback', report_json: fallbackReport, provider: 'expert', model: 'rule-based' });
-          reportId = rec.id;
-        } catch (e) { console.warn('[Report] Could not persist expert report:', e.message); }
-      }
-      return res.json({ remarks: fallbackReport, provider: 'expert', reportId });
-    }
-
-    // --- Key presence check ---
-    const keyMap = { openai: process.env.OPENAI_API_KEY || settings.apiKeys?.openai, gemini: process.env.GEMINI_API_KEY || settings.apiKeys?.gemini, claude: process.env.CLAUDE_API_KEY || settings.apiKeys?.claude, ollama: true };
-    if (!keyMap[activeProvider]) {
-      console.warn(`[Report] ${activeProvider} selected but no API key configured — using expert fallback`);
-      const fallbackReport = buildFallbackReport(framework, scores, strengths, gaps, fwCfg);
-      return res.json({ remarks: fallbackReport, provider: 'expert-fallback' });
-    }
-
-    // --- Create report record ---
-    let reportRecord = null;
-    if (assessmentId) {
-      try {
-        reportRecord = await createReport(assessmentId, PROMPT_VERSION);
-        await updateReport(reportRecord.id, { generation_status: 'generating' });
-      } catch (e) { console.warn('[Report] Could not create report record:', e.message); }
-    }
-
-    // --- Build single unified prompt ---
-    const prompt = fwCfg.buildPrompt(scores, strengths, gaps);
-
-    // --- Call AI (single request) ---
-    let aiResult = { text: null, model: null };
-    try {
-      console.log(`[Report] Calling ${activeProvider} with unified prompt...`);
-      aiResult = await callAIForReport(prompt, settings);
-    } catch (e) { console.error('[Report] AI call error:', e); }
-
-    // --- Parse and validate JSON ---
-    let reportJson = null;
-    if (aiResult.text) {
-      let attempt = 0;
-      while (attempt < 2 && !reportJson) {
-        try {
-          // Strip markdown code fences if present
-          let cleaned = aiResult.text.trim();
-          if (cleaned.startsWith('```')) {
-            cleaned = cleaned.replace(/^```[a-z]*\n?/, '').replace(/```$/, '').trim();
-          }
-          const parsed = JSON.parse(cleaned);
-          if (validateReportJson(parsed, fwCfg.areas)) {
-            reportJson = parsed;
-          } else {
-            console.warn('[Report] AI JSON failed validation, attempt', attempt + 1);
-          }
-        } catch (e) {
-          console.warn('[Report] JSON parse failed, attempt', attempt + 1, e.message);
-        }
-        attempt++;
-        // Retry once if first attempt failed
-        if (!reportJson && attempt < 2) {
-          try { aiResult = await callAIForReport(prompt, settings); } catch (_) {}
-        }
-      }
-    }
-
-    // --- Fallback if AI failed or produced invalid output ---
-    if (!reportJson) {
-      console.warn('[Report] AI output invalid or empty — using expert fallback');
-      reportJson = buildFallbackReport(framework, scores, strengths, gaps, fwCfg);
-      if (reportRecord) {
-        try { await updateReport(reportRecord.id, { generation_status: 'fallback', report_json: reportJson, provider: 'expert-fallback', model: aiResult.model || 'unknown' }); } catch (_) {}
-      }
-      return res.json({ remarks: reportJson, provider: 'expert-fallback', reportId: reportRecord?.id || null });
-    }
-
-    // --- Success: persist and return ---
-    if (reportRecord) {
-      try {
-        await updateReport(reportRecord.id, {
-          generation_status: 'completed',
-          report_json: reportJson,
-          provider: activeProvider,
-          model: aiResult.model || activeProvider,
-          prompt_version: PROMPT_VERSION,
-        });
-        // Also update legacy remarks column for backwards compatibility
-        await updateAssessmentRemarks(assessmentId, JSON.stringify(reportJson), activeProvider);
-      } catch (e) { console.warn('[Report] Could not persist completed report:', e.message); }
-    }
-
-    console.log(`[Report] Successfully generated ${framework} report via ${activeProvider}`);
-    return res.json({ remarks: reportJson, provider: activeProvider, reportId: reportRecord?.id || null });
-
+    return res.json(result);
   } catch (error) {
     console.error('Remarks API Error:', error);
     try {

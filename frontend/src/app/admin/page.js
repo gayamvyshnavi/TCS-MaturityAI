@@ -11,6 +11,9 @@ export default function AdminDashboard() {
   const [feedbacks, setFeedbacks] = useState([]);
   const [assessments, setAssessments] = useState([]);
   const [usersList, setUsersList] = useState([]);
+  const [transcripts, setTranscripts] = useState([]);
+  const [transcriptTableMissing, setTranscriptTableMissing] = useState(false);
+  const [selectedTranscript, setSelectedTranscript] = useState(null);
   const [settings, setSettings] = useState({
     activeAIProvider: 'expert',
     apiKeys: { openai: '', gemini: '', claude: '' },
@@ -101,6 +104,14 @@ export default function AdminDashboard() {
       if (uRes.ok) {
         const uData = await uRes.json();
         setUsersList(uData.users || []);
+      }
+
+      // Fetch admin-only video transcripts
+      const tRes = await fetch('/api/admin/transcripts');
+      if (tRes.ok) {
+        const tData = await tRes.json();
+        setTranscripts(tData.transcripts || []);
+        setTranscriptTableMissing(Boolean(tData.tableMissing));
       }
 
     } catch (err) {
@@ -258,9 +269,10 @@ export default function AdminDashboard() {
       {/* ── Tab Navigation ── */}
       <div style={{ display: 'flex', gap: '6px', marginBottom: '28px', background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: '12px', padding: '5px', width: 'fit-content' }}>
         {[
-          { id: 'stats',     icon: 'trending_up',     label: 'Stats & Feedback' },
-          { id: 'questions', icon: 'assignment',       label: 'Question Database' },
-          { id: 'ai_config', icon: 'settings_suggest', label: 'AI Configuration' },
+          { id: 'stats',       icon: 'trending_up',      label: 'Stats & Feedback' },
+          { id: 'questions',   icon: 'assignment',       label: 'Question Database' },
+          { id: 'transcripts', icon: 'subtitles',        label: 'Video Transcripts' },
+          { id: 'ai_config',   icon: 'settings_suggest', label: 'AI Configuration' },
         ].map(tab => {
           const isActive = activeTab === tab.id;
           return (
@@ -894,6 +906,168 @@ export default function AdminDashboard() {
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* TAB CONTENT: VIDEO TRANSCRIPTS (ADMIN ONLY) */}
+      {activeTab === 'transcripts' && (
+        <div className="glass-panel" style={{ padding: '24px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '18px' }}>
+            <div>
+              <h2 style={{ fontSize: '1.1rem', fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
+                Uploaded Video Transcripts (Admin Audit)
+              </h2>
+              <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', margin: '4px 0 0' }}>
+                Stored privately in Supabase <code>assessment_transcripts</code> — hidden from end-user UI and assessment endpoints.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={fetchAdminData}
+              className="btn-premium-outline"
+              style={{ padding: '6px 14px', fontSize: '0.8rem' }}
+            >
+              Refresh
+            </button>
+          </div>
+
+          {transcriptTableMissing ? (
+            <div style={{
+              background: 'rgba(245,158,11,0.08)',
+              border: '1px solid rgba(245,158,11,0.35)',
+              borderRadius: '10px',
+              padding: '16px',
+              fontSize: '0.84rem',
+              color: 'var(--text-secondary)',
+              lineHeight: 1.6,
+            }}>
+              <strong style={{ color: '#f59e0b' }}>Table Not Created Yet:</strong> Run the <code>assessment_transcripts</code> migration from <code>backend/postgres_schema.sql</code> in your Supabase SQL Editor to begin persisting video transcripts.
+            </div>
+          ) : transcripts.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--text-muted)', fontSize: '0.88rem' }}>
+              No video transcripts recorded yet. Upload a walkthrough video in Assessment mode to see transcripts here.
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: selectedTranscript ? '1fr 1.15fr' : '1fr', gap: '18px' }}>
+              <div className="table-responsive">
+                <table className="table table-hover align-middle" style={{ fontSize: '0.83rem', color: 'var(--text-primary)' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid var(--border-subtle)', color: 'var(--text-muted)', fontSize: '0.72rem', textTransform: 'uppercase' }}>
+                      <th>Assessment</th>
+                      <th>Framework</th>
+                      <th>User</th>
+                      <th>Whisper Model</th>
+                      <th>Created</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {transcripts.map((t) => (
+                      <tr
+                        key={t.id || t.assessmentId}
+                        style={{
+                          background: selectedTranscript?.assessmentId === t.assessmentId ? 'rgba(36,105,188,0.08)' : 'transparent',
+                        }}
+                      >
+                        <td>
+                          <div style={{ fontWeight: 700 }}>{t.projectName || t.assessmentId}</div>
+                          <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{t.assessmentId}</div>
+                        </td>
+                        <td><span className="badge bg-primary">{t.framework}</span></td>
+                        <td style={{ color: 'var(--text-secondary)' }}>{t.userEmail || '—'}</td>
+                        <td>
+                          <div>{t.whisperProvider}</div>
+                          <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>{t.whisperModel}</div>
+                        </td>
+                        <td style={{ color: 'var(--text-muted)' }}>{t.createdAt ? new Date(t.createdAt).toLocaleString() : '—'}</td>
+                        <td>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedTranscript(t)}
+                            className="btn-premium-outline"
+                            style={{ padding: '4px 10px', fontSize: '0.75rem' }}
+                          >
+                            View
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {selectedTranscript && (
+                <div style={{
+                  background: 'var(--bg-elevated)',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: '12px',
+                  padding: '18px',
+                  maxHeight: '540px',
+                  overflowY: 'auto',
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                    <div>
+                      <div style={{ fontSize: '0.7rem', fontWeight: 700, color: '#2469bc', textTransform: 'uppercase' }}>
+                        {selectedTranscript.framework} · {selectedTranscript.assessmentId}
+                      </div>
+                      <h3 style={{ fontSize: '0.98rem', fontWeight: 700, margin: 0, color: 'var(--text-primary)' }}>
+                        {selectedTranscript.projectName || 'Transcript Detail'}
+                      </h3>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTranscript(null)}
+                      style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '1rem' }}
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', marginBottom: '6px' }}>
+                    Full Transcript
+                  </div>
+                  <div style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: '8px',
+                    padding: '12px',
+                    fontSize: '0.82rem',
+                    lineHeight: 1.65,
+                    color: 'var(--text-secondary)',
+                    marginBottom: '14px',
+                    whiteSpace: 'pre-wrap',
+                  }}>
+                    {selectedTranscript.transcriptText}
+                  </div>
+
+                  {Array.isArray(selectedTranscript.segmentsJson) && selectedTranscript.segmentsJson.length > 0 && (
+                    <>
+                      <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', marginBottom: '6px' }}>
+                        Timestamped Segments ({selectedTranscript.segmentsJson.length})
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        {selectedTranscript.segmentsJson.map((seg, idx) => (
+                          <div key={idx} style={{
+                            fontSize: '0.78rem',
+                            padding: '7px 10px',
+                            borderRadius: '6px',
+                            background: 'var(--bg-surface)',
+                            border: '1px solid var(--border-subtle)',
+                            color: 'var(--text-secondary)',
+                          }}>
+                            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.7rem', color: '#2469bc', marginRight: '8px' }}>
+                              [{Number(seg.start || 0).toFixed(1)}s–{Number(seg.end || 0).toFixed(1)}s]
+                            </span>
+                            {seg.text}
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

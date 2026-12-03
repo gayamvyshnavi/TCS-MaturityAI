@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -119,9 +119,9 @@ export default function Dashboard() {
   const openFrameworkPicker = () => setShowFrameworkPicker(true);
 
   const handleFrameworkSelect = (fw) => {
-    setSelectedFramework(fw);
     setShowFrameworkPicker(false);
-    setShowFullscreenModal(true);
+    setShowFullscreenModal(false);
+    router.push(`/assessment?framework=${fw}`);
   };
 
   const handleLaunchAssessment = (useFullscreen) => {
@@ -352,7 +352,7 @@ export default function Dashboard() {
                             style={{ fontSize: '0.78rem', fontWeight: 600, color: fw.color, textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '3px' }}>
                             Details <span className="material-icons" style={{ fontSize: '0.85rem' }}>open_in_new</span>
                           </Link>
-                          <button onClick={() => { setSelectedFramework(key); setShowFullscreenModal(true); }}
+                          <button onClick={() => handleFrameworkSelect(key)}
                             style={{ fontSize: '0.82rem', fontWeight: 700, color: fw.color, background: `${fw.color}15`, border: `1px solid ${fw.color}30`, borderRadius: '8px', padding: '6px 14px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', transition: 'all 0.2s' }}>
                             Start <span className="material-icons" style={{ fontSize: '0.95rem' }}>play_arrow</span>
                           </button>

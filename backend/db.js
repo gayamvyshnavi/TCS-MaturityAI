@@ -608,6 +608,10 @@ export async function saveAssessment(assessmentData) {
       'saveAssessment lookup'
     );
 
+    const answeredCount = Object.values(assessmentData.answers || {}).filter(
+      (a) => a && a.level !== null && a.level !== undefined
+    ).length;
+
     const corePayload = {
       user_id:          assessmentData.userId || assessmentData.user_id,
       project_name:     assessmentData.projectName || assessmentData.project_name || '',
@@ -620,8 +624,9 @@ export async function saveAssessment(assessmentData) {
     };
     const extendedPayload = {
       ...corePayload,
-      user_email: assessmentData.userEmail || assessmentData.user_email || '',
-      feedback:   assessmentData.feedback || null,
+      user_email:   assessmentData.userEmail || assessmentData.user_email || '',
+      feedback:     assessmentData.feedback || null,
+      answer_count: answeredCount,
     };
 
     const writePayload = async (payload) => {
@@ -1096,4 +1101,117 @@ function parseReportRow(row) {
     createdAt:        row.created_at,
     updatedAt:        row.updated_at,
   };
+}
+
+// ============================================================================
+// ASSESSMENT TRANSCRIPT METHODS (Backend & Admin-Only Audit Storage)
+// ============================================================================
+
+function parseTranscriptRow(row) {
+  if (!row) return null;
+  return {
+    id:              row.id,
+    assessmentId:    row.assessment_id,
+    framework:       row.framework || 'SDLC',
+    transcriptText:  row.transcript_text || '',
+    segmentsJson:    parseJsonField(row.segments_json, []),
+    whisperProvider: row.whisper_provider || '',
+    whisperModel:    row.whisper_model || '',
+    createdAt:       row.created_at,
+  };
+}
+
+export async function saveAssessmentTranscript({
+  assessmentId,
+  framework = 'SDLC',
+  transcriptText,
+  segmentsJson = [],
+  whisperProvider,
+  whisperModel = '',
+}) {
+  if (useSupabaseHttp) {
+    const row = assertSb(
+      await supabase
+        .from('assessment_transcripts')
+        .upsert(
+          {
+            assessment_id:    assessmentId,
+            framework:        String(framework || 'SDLC').toUpperCase(),
+            transcript_text:  String(transcriptText || ''),
+            segments_json:    Array.isArray(segmentsJson) ? segmentsJson : [],
+            whisper_provider: String(whisperProvider || 'unknown'),
+            whisper_model:    whisperModel || null,
+          },
+          { onConflict: 'assessment_id' }
+        )
+        .select('*')
+        .single(),
+      'saveAssessmentTranscript'
+    );
+    return parseTranscriptRow(row);
+  }
+
+  const rows = await query(`
+    INSERT INTO assessment_transcripts (
+      assessment_id, framework, transcript_text, segments_json, whisper_provider, whisper_model
+    )
+    VALUES ($1, $2, $3, $4::jsonb, $5, $6)
+    ON CONFLICT (assessment_id) DO UPDATE SET
+      framework        = EXCLUDED.framework,
+      transcript_text  = EXCLUDED.transcript_text,
+      segments_json    = EXCLUDED.segments_json,
+      whisper_provider = EXCLUDED.whisper_provider,
+      whisper_model    = EXCLUDED.whisper_model
+    RETURNING *
+  `, [
+    assessmentId,
+    String(framework || 'SDLC').toUpperCase(),
+    String(transcriptText || ''),
+    JSON.stringify(Array.isArray(segmentsJson) ? segmentsJson : []),
+    String(whisperProvider || 'unknown'),
+    whisperModel || null,
+  ]);
+  return parseTranscriptRow(rows[0]);
+}
+
+export async function getAssessmentTranscripts(limit = 50) {
+  const safeLimit = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 200);
+  if (useSupabaseHttp) {
+    const rows = assertSb(
+      await supabase
+        .from('assessment_transcripts')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(safeLimit),
+      'getAssessmentTranscripts'
+    );
+    return (rows || []).map(parseTranscriptRow);
+  }
+
+  const rows = await query(
+    'SELECT * FROM assessment_transcripts ORDER BY created_at DESC LIMIT $1',
+    [safeLimit]
+  );
+  return rows.map(parseTranscriptRow);
+}
+
+export async function getAssessmentTranscriptByAssessmentId(assessmentId) {
+  if (useSupabaseHttp) {
+    const row = assertSb(
+      await supabase
+        .from('assessment_transcripts')
+        .select('*')
+        .eq('assessment_id', assessmentId)
+        .maybeSingle(),
+      'getAssessmentTranscriptByAssessmentId'
+    );
+    return parseTranscriptRow(row);
+  }
+
+  const rows = await query(
+    'SELECT * FROM assessment_transcripts WHERE assessment_id = $1',
+    [assessmentId]
+  );
+  if (rows.length === 0) return null;
+  return parseTranscriptRow(rows[0]);
 }

@@ -299,3 +299,25 @@ VALUES (
   'http://localhost:11434',
   'llama3'
 ) ON CONFLICT (id) DO NOTHING;
+
+-- ================================================================
+-- TABLE 8: assessment_transcripts (backend/admin-only audit table)
+-- ================================================================
+CREATE TABLE IF NOT EXISTS assessment_transcripts (
+  id                UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+  assessment_id     VARCHAR(50)  NOT NULL UNIQUE REFERENCES assessments(id) ON DELETE CASCADE,
+  framework         VARCHAR(10)  NOT NULL DEFAULT 'SDLC'
+                                 CHECK (framework IN ('SDLC', 'AMS')),
+  transcript_text   TEXT         NOT NULL,
+  segments_json     JSONB        NOT NULL DEFAULT '[]',
+  whisper_provider  VARCHAR(50)  NOT NULL,
+  whisper_model     VARCHAR(100),
+  created_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_transcripts_assessment_id ON assessment_transcripts (assessment_id);
+CREATE INDEX IF NOT EXISTS idx_transcripts_created_at    ON assessment_transcripts (created_at DESC);
+
+-- Enable RLS and revoke public roles so transcripts are never exposed via client Data API
+ALTER TABLE assessment_transcripts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE assessment_transcripts FROM anon, authenticated;
