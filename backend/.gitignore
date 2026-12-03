@@ -1,4 +1,4 @@
-﻿# Dependencies
+# Dependencies
 node_modules/
 
 # Environment variables (NEVER commit secrets)
@@ -10,6 +10,10 @@ node_modules/
 *.db
 *.db-shm
 *.db-wal
+
+# Uploaded media & local transcript cache
+uploads/
+data/
 
 # Logs
 *.log

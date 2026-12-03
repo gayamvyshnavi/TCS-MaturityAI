@@ -1097,10 +1097,15 @@
 // // Export the app for Vercel Serverless Functions
 // export default app;
 import 'dotenv/config';
+import fs from 'fs';
+import fsPromises from 'fs/promises';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
+import multer from 'multer';
 import {
   getUsers,
   createUser,
@@ -1125,6 +1130,9 @@ import {
   getLatestReport,
   getReportById,
   testDbConnection,
+  getMediaTranscript,
+  saveMediaTranscript,
+  deleteMediaTranscript,
 } from './db.js';
 import { getUserIdFromRequest, signToken } from './auth.js';
 import {
@@ -1133,6 +1141,7 @@ import {
   classifyMaturityLevel,
   PROMPT_VERSION,
 } from './frameworkConfig.js';
+import { analyzeTranscriptToAssessment } from './transcriptAnalyzer.js';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -2217,6 +2226,350 @@ app.post('/api/remarks', requireAuth, aiRateLimit, async (req, res) => {
     } catch (_) {
       return res.status(500).json({ message: 'Server error generating report' });
     }
+  }
+});
+
+// ──────────────────────────────────────────────────────────────────
+// SDLC VIDEO & OPENAI WHISPER TRANSCRIPTION ENDPOINTS
+// ──────────────────────────────────────────────────────────────────
+const __serverDir = path.dirname(fileURLToPath(import.meta.url));
+const UPLOADS_DIR = process.env.VERCEL
+  ? path.join('/tmp', 'sdlc-uploads')
+  : path.join(__serverDir, 'uploads');
+const MAX_WHISPER_FILE_BYTES = 25 * 1024 * 1024; // OpenAI Whisper 25 MB limit
+const ALLOWED_WHISPER_EXTS = new Set(['.mp3', '.mp4', '.mpeg', '.mpga', '.m4a', '.wav', '.webm']);
+const MIME_BY_EXT = {
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mpeg': 'video/mpeg',
+  '.mp3': 'audio/mpeg',
+  '.mpga': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.wav': 'audio/wav',
+};
+
+const whisperUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_WHISPER_FILE_BYTES },
+});
+
+function handleWhisperUpload(req, res, next) {
+  whisperUpload.single('file')(req, res, (err) => {
+    if (!err) return next();
+    if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({
+        success: false,
+        message: 'File exceeds OpenAI Whisper API 25 MB upload limit. Please compress the video or extract its audio track (e.g., MP3/M4A) under 25 MB.',
+      });
+    }
+    return res.status(400).json({ success: false, message: err.message || 'Invalid file upload' });
+  });
+}
+
+async function findUploadedSdlcVideo() {
+  try {
+    const entries = await fsPromises.readdir(UPLOADS_DIR);
+    const match = entries.find((name) => name.startsWith('sdlc-video.'));
+    if (!match) return null;
+    const ext = path.extname(match).toLowerCase();
+    return {
+      filePath: path.join(UPLOADS_DIR, match),
+      fileName: match,
+      ext,
+      mimeType: MIME_BY_EXT[ext] || 'application/octet-stream',
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function removeExistingSdlcVideos() {
+  try {
+    const entries = await fsPromises.readdir(UPLOADS_DIR);
+    await Promise.all(
+      entries
+        .filter((name) => name.startsWith('sdlc-video.'))
+        .map((name) => fsPromises.unlink(path.join(UPLOADS_DIR, name)).catch(() => {}))
+    );
+  } catch {
+    // Directory may not exist yet
+  }
+}
+
+function resolveOpenAITranscriptionUrl(settings) {
+  const configured = (settings?.apiEndpoints?.openai || '').trim();
+  if (!configured) return 'https://api.openai.com/v1/audio/transcriptions';
+  if (configured.endsWith('/chat/completions')) {
+    return configured.replace(/\/chat\/completions$/, '/audio/transcriptions');
+  }
+  if (configured.endsWith('/audio/transcriptions')) return configured;
+  return 'https://api.openai.com/v1/audio/transcriptions';
+}
+
+// GET /api/sdlc/transcript — public cached transcript for all visitors
+app.get('/api/sdlc/transcript', async (req, res) => {
+  try {
+    const [record, videoFile] = await Promise.all([
+      getMediaTranscript('sdlc'),
+      findUploadedSdlcVideo(),
+    ]);
+    if (!record) {
+      return res.json({ success: true, transcript: null, hasVideo: Boolean(videoFile) });
+    }
+    return res.json({
+      success: true,
+      hasVideo: Boolean(videoFile),
+      transcript: {
+        ...record,
+        hasVideo: Boolean(videoFile),
+        videoUrl: videoFile ? '/api/sdlc/video' : null,
+      },
+    });
+  } catch (error) {
+    console.error('SDLC Transcript GET Error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load cached SDLC transcript' });
+  }
+});
+
+// GET /api/sdlc/video — streams saved SDLC video/audio with Range support
+app.get('/api/sdlc/video', async (req, res) => {
+  try {
+    const videoFile = await findUploadedSdlcVideo();
+    if (!videoFile) {
+      return res.status(404).json({ success: false, message: 'No SDLC video uploaded yet' });
+    }
+
+    const stat = await fsPromises.stat(videoFile.filePath);
+    const fileSize = stat.size;
+    const range = req.headers.range;
+
+    if (range) {
+      const match = /bytes=(\d*)-(\d*)/.exec(range);
+      const start = match?.[1] ? parseInt(match[1], 10) : 0;
+      const end = match?.[2] ? Math.min(parseInt(match[2], 10), fileSize - 1) : fileSize - 1;
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= fileSize) {
+        return res.status(416).set('Content-Range', `bytes */${fileSize}`).end();
+      }
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': end - start + 1,
+        'Content-Type': videoFile.mimeType,
+      });
+      fs.createReadStream(videoFile.filePath, { start, end }).pipe(res);
+      return;
+    }
+
+    res.writeHead(200, {
+      'Content-Length': fileSize,
+      'Accept-Ranges': 'bytes',
+      'Content-Type': videoFile.mimeType,
+    });
+    fs.createReadStream(videoFile.filePath).pipe(res);
+  } catch (error) {
+    console.error('SDLC Video Stream Error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to stream SDLC video' });
+  }
+});
+
+function resolveWhisperConfig(settings, requestedProvider = 'auto') {
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  const openaiKey = (settings?.apiKeys?.openai || process.env.OPENAI_API_KEY || '').trim();
+  const hasGroq = Boolean(groqKey && groqKey !== 'gsk_...');
+  const hasOpenAI = Boolean(openaiKey && openaiKey !== 'sk-...');
+
+  const pref = (requestedProvider || process.env.WHISPER_PROVIDER || 'auto').trim().toLowerCase();
+
+  if (pref === 'groq' || (pref === 'auto' && hasGroq)) {
+    if (!hasGroq) {
+      return { error: 'Groq API key (GROQ_API_KEY) is missing or still set to a placeholder in backend/.env.' };
+    }
+    return {
+      provider: 'groq-whisper',
+      label: 'Groq Whisper',
+      url: 'https://api.groq.com/openai/v1/audio/transcriptions',
+      model: (process.env.GROQ_WHISPER_MODEL || 'whisper-large-v3-turbo').trim(),
+      apiKey: groqKey,
+    };
+  }
+
+  if (pref === 'openai' || (pref === 'auto' && hasOpenAI)) {
+    if (!hasOpenAI) {
+      return { error: 'OpenAI API key (OPENAI_API_KEY) is missing or still set to a placeholder in backend/.env.' };
+    }
+    return {
+      provider: 'openai-whisper',
+      label: 'OpenAI Whisper',
+      url: resolveOpenAITranscriptionUrl(settings),
+      model: 'whisper-1',
+      apiKey: openaiKey,
+    };
+  }
+
+  return {
+    error: 'No Whisper API key configured. Set GROQ_API_KEY (free tier) or OPENAI_API_KEY in backend/.env.',
+  };
+}
+
+// POST /api/media/transcribe (and /api/sdlc/transcribe alias)
+// Upload SDLC or AMS video/audio, transcribe via Whisper (Groq or OpenAI), and store in Supabase
+async function handleMediaTranscribe(req, res) {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'Please attach a video or audio file to transcribe.' });
+    }
+
+    const ext = path.extname(req.file.originalname || '').toLowerCase();
+    if (!ALLOWED_WHISPER_EXTS.has(ext)) {
+      return res.status(400).json({
+        success: false,
+        message: `Unsupported format "${ext || 'unknown'}". Supported formats: mp4, webm, mp3, m4a, wav, mpeg, mpga.`,
+      });
+    }
+
+    const rawFramework = String(req.body?.framework || 'SDLC').trim().toUpperCase();
+    const framework = rawFramework === 'AMS' ? 'AMS' : 'SDLC';
+    const slug = framework.toLowerCase();
+
+    const settings = await getSettings();
+    const whisperCfg = resolveWhisperConfig(settings, req.body?.provider);
+    if (whisperCfg.error) {
+      return res.status(400).json({ success: false, message: whisperCfg.error });
+    }
+
+    const mimeType = req.file.mimetype || MIME_BY_EXT[ext] || 'video/mp4';
+    const formData = new FormData();
+    formData.append(
+      'file',
+      new File([req.file.buffer], req.file.originalname || `${slug}-video${ext}`, { type: mimeType })
+    );
+    formData.append('model', whisperCfg.model);
+    formData.append('response_format', 'verbose_json');
+
+    const language = (req.body?.language || '').trim();
+    if (language && language !== 'auto') {
+      formData.append('language', language);
+    }
+
+    const defaultPrompt = framework === 'AMS'
+      ? 'AMS, Application Management Services, AI maturity, service management, incident management, change management, problem management, release management.'
+      : 'SDLC, AI maturity, software delivery lifecycle, requirements, architecture, development, testing, CI/CD, deployment.';
+    const promptHint = (req.body?.prompt || '').trim() || defaultPrompt;
+    formData.append('prompt', promptHint);
+
+    const whisperRes = await fetch(whisperCfg.url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${whisperCfg.apiKey}` },
+      body: formData,
+      signal: AbortSignal.timeout(120000),
+    });
+
+    if (!whisperRes.ok) {
+      let errMsg = `${whisperCfg.label} request failed (status ${whisperRes.status})`;
+      try {
+        const errBody = await whisperRes.json();
+        if (errBody?.error?.message) errMsg = errBody.error.message;
+      } catch {
+        // Ignore parse failure
+      }
+      return res.status(whisperRes.status >= 400 ? whisperRes.status : 502).json({
+        success: false,
+        message: errMsg,
+      });
+    }
+
+    const whisperData = await whisperRes.json();
+    const segments = Array.isArray(whisperData.segments)
+      ? whisperData.segments.map((seg, idx) => ({
+          id: seg.id ?? idx,
+          start: Number(seg.start ?? 0),
+          end: Number(seg.end ?? 0),
+          text: String(seg.text || '').trim(),
+        }))
+      : [];
+
+    await fsPromises.mkdir(UPLOADS_DIR, { recursive: true });
+    const entries = await fsPromises.readdir(UPLOADS_DIR).catch(() => []);
+    await Promise.all(
+      entries
+        .filter((name) => name.startsWith(`${slug}-video.`))
+        .map((name) => fsPromises.unlink(path.join(UPLOADS_DIR, name)).catch(() => {}))
+    );
+    const savedVideoPath = path.join(UPLOADS_DIR, `${slug}-video${ext}`);
+    await fsPromises.writeFile(savedVideoPath, req.file.buffer);
+
+    const transcriptText = String(whisperData.text || '').trim();
+
+    const saved = await saveMediaTranscript({
+      framework,
+      slug,
+      fileName: req.file.originalname || `${slug}-video${ext}`,
+      mimeType,
+      fileSize: req.file.size,
+      language: whisperData.language || language || 'auto',
+      durationSec: whisperData.duration ?? null,
+      transcript: transcriptText,
+      segments,
+      provider: whisperCfg.provider,
+      model: whisperCfg.model,
+      uploadedBy: req.user?.id || null,
+    });
+
+    // Map transcript to framework questions (L0-L5) and create assessment for report generation
+    const fwCfg = getFrameworkConfig(framework);
+    const questions = await getQuestions(framework);
+    const { answers, scores, overallScore, mappedBy } = await analyzeTranscriptToAssessment({
+      transcript: transcriptText,
+      questions,
+      framework,
+      fwCfg,
+      settings,
+    });
+
+    const baseFileName = path.basename(req.file.originalname || `${slug}-video${ext}`, ext).slice(0, 60);
+    const projectName = `${framework} Video Audit · ${baseFileName}`;
+    const savedAssessment = await saveAssessment({
+      userId: req.user.id,
+      userEmail: req.user.email,
+      projectName,
+      framework,
+      answers,
+      scores,
+      overallScore,
+      remarks: null,
+    });
+
+    return res.json({
+      success: true,
+      assessmentId: savedAssessment.id,
+      transcriptId: saved.id,
+      framework,
+      overallScore,
+      mappedBy,
+    });
+  } catch (error) {
+    console.error('Whisper Transcribe Error:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.name === 'TimeoutError'
+        ? 'Whisper transcription timed out. Try a shorter clip or compressed audio file.'
+        : (error.message || 'Server error transcribing video'),
+    });
+  }
+}
+
+app.post('/api/media/transcribe', requireAuth, aiRateLimit, handleWhisperUpload, handleMediaTranscribe);
+app.post('/api/sdlc/transcribe', requireAuth, aiRateLimit, handleWhisperUpload, handleMediaTranscribe);
+
+// DELETE /api/sdlc/transcript — remove cached SDLC video & transcript
+app.delete('/api/sdlc/transcript', requireAuth, async (req, res) => {
+  try {
+    await removeExistingSdlcVideos();
+    await deleteMediaTranscript('sdlc');
+    return res.json({ success: true, message: 'Cleared cached SDLC video and transcript.' });
+  } catch (error) {
+    console.error('SDLC Transcript DELETE Error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to clear cached transcript' });
   }
 });
 

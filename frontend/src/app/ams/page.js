@@ -1,8 +1,10 @@
-﻿'use client';
+'use client';
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useAuth } from '../AuthContext';
+import StartVideoUploadModal from '../components/StartVideoUploadModal';
 
 const AMS_AREAS = [
   { name: 'Service Management', color: '#0ea5e9', desc: 'AI-driven SLA monitoring and alerting before breaches occur, automated self-service request fulfilment, and proactive service catalogue governance.' },
@@ -155,7 +157,9 @@ function getAMSDomainDiagram(name) {
 
 export default function AMSPage() {
   const { user } = useAuth();
+  const router = useRouter();
   const [amsCount, setAmsCount] = useState(null);
+  const [showUploadModal, setShowUploadModal] = useState(false);
 
   useEffect(() => {
     fetch('/api/questions?framework=AMS', { cache: 'no-store' })
@@ -191,9 +195,9 @@ export default function AMSPage() {
           </p>
           <div className="d-flex justify-content-center gap-3 flex-wrap">
             {user ? (
-              <Link href="/assessment?framework=AMS" className="btn-primary-action" style={{ background: '#2469bc', borderColor: '#2469bc' }}>
+              <button type="button" onClick={() => setShowUploadModal(true)} className="btn-primary-action" style={{ background: '#2469bc', borderColor: '#2469bc', borderStyle: 'solid' }}>
                 Start AMS Assessment →
-              </Link>
+              </button>
             ) : (
               <>
                 <Link href="/signup" className="btn-primary-action" style={{ background: '#2469bc', borderColor: '#2469bc' }}>Get Started Free →</Link>
@@ -280,9 +284,9 @@ export default function AMSPage() {
             Complete the AMS assessment to receive your personalised AI maturity report with domain-level scores and targeted recommendations for your operations team.
           </p>
           {user ? (
-            <Link href="/assessment?framework=AMS" className="btn-primary-action" style={{ background: '#2469bc', borderColor: '#2469bc' }}>
+            <button type="button" onClick={() => setShowUploadModal(true)} className="btn-primary-action" style={{ background: '#2469bc', borderColor: '#2469bc', borderStyle: 'solid' }}>
               Start Assessment →
-            </Link>
+            </button>
           ) : (
             <Link href="/signup" className="btn-primary-action" style={{ background: '#2469bc', borderColor: '#2469bc' }}>
               Get Started Free →
@@ -290,6 +294,21 @@ export default function AMSPage() {
           )}
         </div>
       </section>
+
+      <StartVideoUploadModal
+        isOpen={showUploadModal}
+        framework="AMS"
+        frameworkConfig={{ label: 'AMS Assessment', tag: 'Framework 2', color: '#2469bc' }}
+        onReportGenerated={(assessmentId) => {
+          setShowUploadModal(false);
+          router.push(`/report/${assessmentId}?generating=1`);
+        }}
+        onContinue={() => {
+          setShowUploadModal(false);
+          router.push('/assessment?framework=AMS');
+        }}
+        onClose={() => setShowUploadModal(false)}
+      />
 
     </div>
   );

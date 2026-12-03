@@ -11,6 +11,9 @@
 
 import 'dotenv/config';
 import crypto from 'crypto';
+import fs from 'fs/promises';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import bcrypt from 'bcryptjs';
 import pkg from 'pg';
 import { createClient } from '@supabase/supabase-js';
@@ -1096,4 +1099,240 @@ function parseReportRow(row) {
     createdAt:        row.created_at,
     updatedAt:        row.updated_at,
   };
+}
+
+// ============================================================================
+// MEDIA TRANSCRIPTS (Whisper cache in DB + local JSON fallback)
+// ============================================================================
+const __dbDir = path.dirname(fileURLToPath(import.meta.url));
+const TRANSCRIPT_CACHE_DIR = process.env.VERCEL
+  ? path.join('/tmp', 'sdlc-data')
+  : path.join(__dbDir, 'data');
+const TRANSCRIPT_CACHE_FILE = path.join(TRANSCRIPT_CACHE_DIR, 'media-transcripts.json');
+
+let mediaTableEnsured = false;
+async function ensureMediaTranscriptsTable() {
+  if (mediaTableEnsured || useSupabaseHttp) return;
+  await query(`
+    CREATE TABLE IF NOT EXISTS media_transcripts (
+      id           UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+      framework    VARCHAR(10)  NOT NULL DEFAULT 'SDLC' CHECK (framework IN ('SDLC', 'AMS')),
+      slug         VARCHAR(100) NOT NULL DEFAULT 'sdlc',
+      file_name    VARCHAR(255) NOT NULL,
+      mime_type    VARCHAR(100),
+      file_size    BIGINT,
+      language     VARCHAR(50),
+      duration_sec NUMERIC(10,2),
+      transcript   TEXT         NOT NULL,
+      segments     JSONB        NOT NULL DEFAULT '[]',
+      provider     VARCHAR(50)  NOT NULL DEFAULT 'groq-whisper',
+      model        VARCHAR(100) NOT NULL DEFAULT 'whisper-large-v3-turbo',
+      uploaded_by  VARCHAR(50)  REFERENCES users(id) ON DELETE SET NULL,
+      created_at   TIMESTAMP    NOT NULL DEFAULT NOW(),
+      updated_at   TIMESTAMP    NOT NULL DEFAULT NOW()
+    )
+  `);
+  mediaTableEnsured = true;
+}
+
+function parseMediaTranscriptRow(row) {
+  if (!row) return null;
+  return {
+    id:          row.id ?? null,
+    framework:   row.framework ?? 'SDLC',
+    slug:        row.slug ?? 'sdlc',
+    fileName:    row.file_name ?? row.fileName,
+    mimeType:    row.mime_type ?? row.mimeType ?? null,
+    fileSize:    row.file_size != null ? Number(row.file_size) : (row.fileSize ?? null),
+    language:    row.language ?? null,
+    durationSec: row.duration_sec != null ? Number(row.duration_sec) : (row.durationSec ?? null),
+    transcript:  row.transcript ?? '',
+    segments:    parseJsonField(row.segments, []),
+    provider:    row.provider || 'groq-whisper',
+    model:       row.model || 'whisper-large-v3-turbo',
+    uploadedBy:  row.uploaded_by ?? row.uploadedBy ?? null,
+    createdAt:   row.created_at ?? row.createdAt ?? null,
+    updatedAt:   row.updated_at ?? row.updatedAt ?? null,
+  };
+}
+
+async function readLocalTranscriptCache() {
+  try {
+    const raw = await fs.readFile(TRANSCRIPT_CACHE_FILE, 'utf8');
+    return JSON.parse(raw || '{}');
+  } catch {
+    return {};
+  }
+}
+
+async function writeLocalTranscriptCache(cache) {
+  await fs.mkdir(TRANSCRIPT_CACHE_DIR, { recursive: true });
+  await fs.writeFile(TRANSCRIPT_CACHE_FILE, JSON.stringify(cache, null, 2), 'utf8');
+}
+
+export async function getMediaTranscript(slug = 'sdlc') {
+  try {
+    if (useSupabaseHttp) {
+      const { data, error } = await supabase
+        .from('media_transcripts')
+        .select('*')
+        .eq('slug', slug)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (!error && data) return parseMediaTranscriptRow(data);
+      if (error) {
+        const { data: logRow, error: logErr } = await supabase
+          .from('audit_log')
+          .select('*')
+          .eq('action', 'media_transcript')
+          .eq('entity_type', slug.toUpperCase())
+          .order('created_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (!logErr && logRow?.new_values) return parseMediaTranscriptRow(logRow.new_values);
+      }
+    } else {
+      await ensureMediaTranscriptsTable();
+      const rows = await query(
+        'SELECT * FROM media_transcripts WHERE slug = $1 ORDER BY created_at DESC LIMIT 1',
+        [slug]
+      );
+      if (rows.length > 0) return parseMediaTranscriptRow(rows[0]);
+    }
+  } catch (err) {
+    console.warn('[MediaTranscript] DB read fallback:', err.message);
+  }
+
+  const cache = await readLocalTranscriptCache();
+  return cache[slug] ? parseMediaTranscriptRow(cache[slug]) : null;
+}
+
+export async function saveMediaTranscript(data) {
+  const id = data.id || crypto.randomUUID();
+  const framework = (data.framework || 'SDLC').toUpperCase() === 'AMS' ? 'AMS' : 'SDLC';
+  const slug = data.slug || framework.toLowerCase();
+  const now = new Date().toISOString();
+  const normalized = {
+    id,
+    framework,
+    slug,
+    fileName:    data.fileName,
+    mimeType:    data.mimeType || null,
+    fileSize:    data.fileSize ?? null,
+    language:    data.language || null,
+    durationSec: data.durationSec ?? null,
+    transcript:  data.transcript || '',
+    segments:    Array.isArray(data.segments) ? data.segments : [],
+    provider:    data.provider || 'groq-whisper',
+    model:       data.model || 'whisper-large-v3-turbo',
+    uploadedBy:  data.uploadedBy || null,
+    createdAt:   data.createdAt || now,
+    updatedAt:   now,
+  };
+
+  // Keep local JSON backup
+  const cache = await readLocalTranscriptCache();
+  cache[slug] = normalized;
+  if (!Array.isArray(cache.history)) cache.history = [];
+  cache.history.unshift(normalized);
+  await writeLocalTranscriptCache(cache);
+
+  try {
+    if (useSupabaseHttp) {
+      const { data: row, error } = await supabase
+        .from('media_transcripts')
+        .insert({
+          id,
+          framework,
+          slug,
+          file_name:    normalized.fileName,
+          mime_type:    normalized.mimeType,
+          file_size:    normalized.fileSize,
+          language:     normalized.language,
+          duration_sec: normalized.durationSec,
+          transcript:   normalized.transcript,
+          segments:     normalized.segments,
+          provider:     normalized.provider,
+          model:        normalized.model,
+          uploaded_by:  normalized.uploadedBy,
+          updated_at:   now,
+        })
+        .select('*')
+        .single();
+      if (!error && row) {
+        return { ...parseMediaTranscriptRow(row), storedInSupabase: true, storageTable: 'media_transcripts' };
+      }
+
+      if (error) {
+        console.warn('[MediaTranscript] media_transcripts insert failed, storing in Supabase audit_log:', error.message);
+        const { error: auditErr } = await supabase
+          .from('audit_log')
+          .insert({
+            id,
+            user_id:     normalized.uploadedBy,
+            action:      'media_transcript',
+            entity_type: framework,
+            entity_id:   id,
+            new_values:  normalized,
+          });
+        if (!auditErr) {
+          return { ...normalized, storedInSupabase: true, storageTable: 'audit_log' };
+        }
+        console.warn('[MediaTranscript] Supabase audit_log fallback failed:', auditErr.message);
+      }
+    } else {
+      await ensureMediaTranscriptsTable();
+      const rows = await query(
+        `
+          INSERT INTO media_transcripts
+            (id, framework, slug, file_name, mime_type, file_size, language, duration_sec, transcript, segments, provider, model, uploaded_by, updated_at)
+          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, NOW())
+          RETURNING *
+        `,
+        [
+          id,
+          framework,
+          slug,
+          normalized.fileName,
+          normalized.mimeType,
+          normalized.fileSize,
+          normalized.language,
+          normalized.durationSec,
+          normalized.transcript,
+          JSON.stringify(normalized.segments),
+          normalized.provider,
+          normalized.model,
+          normalized.uploadedBy,
+        ]
+      );
+      if (rows.length > 0) {
+        return { ...parseMediaTranscriptRow(rows[0]), storedInSupabase: true, storageTable: 'media_transcripts' };
+      }
+    }
+  } catch (err) {
+    console.warn('[MediaTranscript] DB save fallback:', err.message);
+  }
+
+  return { ...normalized, storedInSupabase: false, storageTable: 'local' };
+}
+
+export async function deleteMediaTranscript(slug = 'sdlc') {
+  const cache = await readLocalTranscriptCache();
+  if (cache[slug]) {
+    delete cache[slug];
+    await writeLocalTranscriptCache(cache);
+  }
+
+  try {
+    if (useSupabaseHttp) {
+      const { error } = await supabase.from('media_transcripts').delete().eq('slug', slug);
+      if (error) console.warn('[MediaTranscript] Supabase delete warning:', error.message);
+    } else {
+      await ensureMediaTranscriptsTable();
+      await query('DELETE FROM media_transcripts WHERE slug = $1', [slug]);
+    }
+  } catch (err) {
+    console.warn('[MediaTranscript] DB delete warning:', err.message);
+  }
 }

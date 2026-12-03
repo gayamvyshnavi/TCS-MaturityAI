@@ -2,7 +2,9 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useAuth } from '../AuthContext';
+import StartVideoUploadModal from '../components/StartVideoUploadModal';
 
 const AREAS = [
   { name: 'Requirements', color: '#da3633', desc: 'AI-powered idea exploration, backlog refinement, bidirectional traceability, and impact analysis across the full requirements lifecycle.' },
@@ -130,7 +132,9 @@ function getDomainDiagram(name) {
 
 export default function SDLCPage() {
   const { user } = useAuth();
+  const router = useRouter();
   const [sdlcCount, setSdlcCount] = useState(25);
+  const [showUploadModal, setShowUploadModal] = useState(false);
 
   useEffect(() => {
     const validAreas = AREAS.map(a => a.name);
@@ -171,9 +175,9 @@ export default function SDLCPage() {
           </p>
           <div className="d-flex justify-content-center gap-3 flex-wrap">
             {user ? (
-              <Link href="/assessment?framework=SDLC" className="btn-primary-action" style={{ background: '#2469bc', borderColor: '#2469bc' }}>
+              <button type="button" onClick={() => setShowUploadModal(true)} className="btn-primary-action" style={{ background: '#2469bc', borderColor: '#2469bc', borderStyle: 'solid' }}>
                 Start SDLC Assessment →
-              </Link>
+              </button>
             ) : (
               <>
                 <Link href="/signup" className="btn-primary-action" style={{ background: '#2469bc', borderColor: '#2469bc' }}>Get Started Free →</Link>
@@ -260,9 +264,9 @@ export default function SDLCPage() {
             Complete the SDLC assessment to receive your personalised AI maturity report with domain-level scores and recommendations.
           </p>
           {user ? (
-            <Link href="/assessment?framework=SDLC" className="btn-primary-action" style={{ background: '#2469bc', borderColor: '#2469bc' }}>
+            <button type="button" onClick={() => setShowUploadModal(true)} className="btn-primary-action" style={{ background: '#2469bc', borderColor: '#2469bc', borderStyle: 'solid' }}>
               Start Assessment →
-            </Link>
+            </button>
           ) : (
             <Link href="/signup" className="btn-primary-action" style={{ background: '#2469bc', borderColor: '#2469bc' }}>
               Get Started Free →
@@ -270,6 +274,21 @@ export default function SDLCPage() {
           )}
         </div>
       </section>
+
+      <StartVideoUploadModal
+        isOpen={showUploadModal}
+        framework="SDLC"
+        frameworkConfig={{ label: 'SDLC Assessment', tag: 'Framework 1', color: '#2469bc' }}
+        onReportGenerated={(assessmentId) => {
+          setShowUploadModal(false);
+          router.push(`/report/${assessmentId}?generating=1`);
+        }}
+        onContinue={() => {
+          setShowUploadModal(false);
+          router.push('/assessment?framework=SDLC');
+        }}
+        onClose={() => setShowUploadModal(false)}
+      />
 
     </div>
   );

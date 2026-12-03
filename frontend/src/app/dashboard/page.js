@@ -1,9 +1,10 @@
-﻿'use client';
+'use client';
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useAuth } from '../AuthContext';
 import { useRouter } from 'next/navigation';
+import StartVideoUploadModal from '../components/StartVideoUploadModal';
 
 const FRAMEWORK_CONFIG = {
   SDLC: {
@@ -36,6 +37,7 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [showFrameworkPicker, setShowFrameworkPicker] = useState(false);
+  const [showVideoUploadModal, setShowVideoUploadModal] = useState(false);
   const [showFullscreenModal, setShowFullscreenModal] = useState(false);
   const [selectedFramework, setSelectedFramework] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -115,13 +117,13 @@ export default function Dashboard() {
     return 'tuf-badge tuf-badge-red';
   };
 
-  // Framework picker → fullscreen → assessment
+  // Framework picker → video upload → fullscreen → assessment
   const openFrameworkPicker = () => setShowFrameworkPicker(true);
 
   const handleFrameworkSelect = (fw) => {
     setSelectedFramework(fw);
     setShowFrameworkPicker(false);
-    setShowFullscreenModal(true);
+    setShowVideoUploadModal(true);
   };
 
   const handleLaunchAssessment = (useFullscreen) => {
@@ -257,6 +259,26 @@ export default function Dashboard() {
         </div>
       )}
 
+      {/* ── Start Video Upload Modal (SDLC & AMS) ── */}
+      <StartVideoUploadModal
+        isOpen={showVideoUploadModal}
+        framework={selectedFramework}
+        frameworkConfig={selectedFramework ? FRAMEWORK_CONFIG[selectedFramework] : null}
+        onReportGenerated={(assessmentId) => {
+          setShowVideoUploadModal(false);
+          setSelectedFramework(null);
+          router.push(`/report/${assessmentId}?generating=1`);
+        }}
+        onContinue={() => {
+          setShowVideoUploadModal(false);
+          setShowFullscreenModal(true);
+        }}
+        onClose={() => {
+          setShowVideoUploadModal(false);
+          setSelectedFramework(null);
+        }}
+      />
+
       {/* ── Fullscreen Modal ── */}
       {showFullscreenModal && (
         <div style={{
@@ -352,7 +374,7 @@ export default function Dashboard() {
                             style={{ fontSize: '0.78rem', fontWeight: 600, color: fw.color, textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '3px' }}>
                             Details <span className="material-icons" style={{ fontSize: '0.85rem' }}>open_in_new</span>
                           </Link>
-                          <button onClick={() => { setSelectedFramework(key); setShowFullscreenModal(true); }}
+                          <button onClick={() => { setSelectedFramework(key); setShowVideoUploadModal(true); }}
                             style={{ fontSize: '0.82rem', fontWeight: 700, color: fw.color, background: `${fw.color}15`, border: `1px solid ${fw.color}30`, borderRadius: '8px', padding: '6px 14px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', transition: 'all 0.2s' }}>
                             Start <span className="material-icons" style={{ fontSize: '0.95rem' }}>play_arrow</span>
                           </button>

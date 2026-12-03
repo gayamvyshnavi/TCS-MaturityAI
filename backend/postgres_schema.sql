@@ -299,3 +299,27 @@ VALUES (
   'http://localhost:11434',
   'llama3'
 ) ON CONFLICT (id) DO NOTHING;
+
+-- ================================================================
+-- TABLE 8: media_transcripts (Whisper transcripts for SDLC & AMS)
+-- ================================================================
+CREATE TABLE IF NOT EXISTS media_transcripts (
+  id            UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+  framework     VARCHAR(10)  NOT NULL DEFAULT 'SDLC'
+                             CHECK (framework IN ('SDLC', 'AMS')),
+  slug          VARCHAR(100) NOT NULL DEFAULT 'sdlc',
+  file_name     VARCHAR(255) NOT NULL,
+  mime_type     VARCHAR(100),
+  file_size     BIGINT,
+  language      VARCHAR(50),
+  duration_sec  NUMERIC(10,2),
+  transcript    TEXT         NOT NULL,
+  segments      JSONB        NOT NULL DEFAULT '[]',
+  provider      VARCHAR(50)  NOT NULL DEFAULT 'groq-whisper',
+  model         VARCHAR(100) NOT NULL DEFAULT 'whisper-large-v3-turbo',
+  uploaded_by   VARCHAR(50)  REFERENCES users(id) ON DELETE SET NULL,
+  created_at    TIMESTAMP    NOT NULL DEFAULT NOW(),
+  updated_at    TIMESTAMP    NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_transcripts_framework ON media_transcripts (framework, created_at DESC);
