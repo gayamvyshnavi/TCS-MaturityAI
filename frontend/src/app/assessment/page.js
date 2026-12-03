@@ -559,13 +559,18 @@ function AssessmentInner() {
             Select the framework you want to be assessed against. Each generates a full AI maturity report.
           </p>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px', marginBottom: '32px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px', marginBottom: '32px', alignItems: 'stretch' }}>
             {Object.entries(FRAMEWORK_META).map(([key, meta]) => (
               <button
                 key={key}
                 id={`framework-pick-${key.toLowerCase()}`}
                 onClick={() => handleFrameworkPick(key)}
                 style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'flex-start',
+                  alignItems: 'stretch',
+                  height: '100%',
                   background: 'var(--bg-card)',
                   border: `1.5px solid var(--border-subtle)`,
                   borderRadius: '16px',
@@ -612,7 +617,7 @@ function AssessmentInner() {
                     }}>{a}</span>
                   ))}
                 </div>
-                <div style={{ marginTop: '16px', fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.04em' }}>
+                <div style={{ marginTop: 'auto', paddingTop: '16px', fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600, letterSpacing: '0.04em' }}>
                   {meta.tagline}
                 </div>
               </button>
