@@ -18,10 +18,9 @@
     "express": "^4.19.2",
     "express-rate-limit": "^8.7.0",
     "jsonwebtoken": "^9.0.2",
+    "mammoth": "^1.13.0",
     "multer": "^2.5.0",
+    "pdf-parse": "^2.4.5",
     "pg": "^8.11.3"
-  },
-  "devDependencies": {
-    "pdf-parse": "^2.4.5"
   }
 }

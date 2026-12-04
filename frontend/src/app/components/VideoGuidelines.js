@@ -101,7 +101,7 @@ export default function VideoGuidelines({ framework = 'SDLC', accentColor = '#24
               Pre-Upload Guidelines · {framework}
             </div>
             <h2 style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
-              How to Structure Your Walkthrough Video
+              How to Structure Your Walkthrough Video or Document
             </h2>
           </div>
         </div>
@@ -122,7 +122,7 @@ export default function VideoGuidelines({ framework = 'SDLC', accentColor = '#24
       </div>
 
       <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', lineHeight: 1.65, marginBottom: '16px' }}>
-        Upload a <strong style={{ color: 'var(--text-primary)' }}>3–10 minute</strong> walkthrough video explaining how your team currently works across each domain. Our backend automatically maps your recording to the assessment criteria and generates your maturity report directly — <strong style={{ color: 'var(--text-primary)' }}>no manual questionnaire needed</strong>.
+        Upload a <strong style={{ color: 'var(--text-primary)' }}>3–10 minute</strong> walkthrough video/audio recording or a <strong style={{ color: 'var(--text-primary)' }}>.pdf / .docx / .txt</strong> document explaining how your team currently works across each domain. Our backend automatically maps your upload to the assessment criteria and generates your maturity report directly — <strong style={{ color: 'var(--text-primary)' }}>no manual questionnaire needed</strong>.
       </p>
 
       {showSample && (
@@ -202,15 +202,15 @@ export default function VideoGuidelines({ framework = 'SDLC', accentColor = '#24
       }}>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
           <span className="material-icons" style={{ fontSize: '0.95rem', color: accentColor }}>mic</span>
-          Clear English speech, minimal background noise
+          Clear English speech or text, minimal background noise
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
           <span className="material-icons" style={{ fontSize: '0.95rem', color: accentColor }}>movie</span>
-          Formats: .mp4, .webm, .mov (or .mp3 / .wav)
+          Formats: .mp4, .webm, .mov, .mp3, .wav, .pdf, .docx, .txt
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
           <span className="material-icons" style={{ fontSize: '0.95rem', color: accentColor }}>schedule</span>
-          Recommended: 3–10 mins (max 250 MB raw video)
+          Video/audio: 3–10 mins (max 250 MB) · .pdf / .docx / .txt: max 4.2 MB
         </span>
       </div>
     </div>

@@ -8,14 +8,33 @@ import { Mp3Encoder } from '@breezystack/lamejs';
 
 const MAX_RAW_VIDEO_BYTES = 250 * 1024 * 1024; // 250 MB raw file cap for browser memory safety
 const MAX_VERCEL_AUDIO_BYTES = 4.2 * 1024 * 1024; // 4.2 MB target (< 4.5 MB Vercel cap)
+const MAX_DOCUMENT_BYTES = 4.2 * 1024 * 1024; // 4.2 MB target (< 4.5 MB Vercel cap)
 const TARGET_SAMPLE_RATE = 16000;
 
 const ALLOWED_EXTENSIONS = ['.mp4', '.webm', '.mov', '.m4v', '.mkv', '.mp3', '.wav', '.m4a', '.ogg'];
 const PASSTHROUGH_AUDIO_EXTS = ['.mp3', '.wav', '.m4a', '.ogg'];
+const DOCUMENT_EXTENSIONS = ['.pdf', '.docx', '.txt'];
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 function getExtension(filename = '') {
   const idx = filename.lastIndexOf('.');
   return idx >= 0 ? filename.slice(idx).toLowerCase() : '';
+}
+
+/**
+ * Determine whether a selected File is a supported text/PDF/Word document (.pdf, .docx, or .txt).
+ * @param {File} file
+ * @returns {boolean}
+ */
+export function isDocumentFile(file) {
+  if (!file) return false;
+  const ext = getExtension(file.name);
+  return (
+    DOCUMENT_EXTENSIONS.includes(ext) ||
+    file.type === 'application/pdf' ||
+    file.type === DOCX_MIME ||
+    file.type === 'text/plain'
+  );
 }
 
 function readMediaDuration(file) {
@@ -43,21 +62,54 @@ function readMediaDuration(file) {
 }
 
 /**
- * Validate a user-selected video or audio file before processing.
+ * Validate a user-selected video, audio, or document (.pdf, .docx, or .txt) file before processing.
  * @param {File} file
- * @returns {Promise<{ valid: boolean, error?: string, durationSec: number }>}
+ * @returns {Promise<{ valid: boolean, error?: string, durationSec: number, fileKind?: 'media' | 'document', extension?: string }>}
  */
 export async function validateVideoFile(file) {
   if (!file) {
-    return { valid: false, error: 'Please select a video file first.', durationSec: 0 };
+    return { valid: false, error: 'Please select a file first.', durationSec: 0 };
   }
 
   const ext = getExtension(file.name);
+
+  if (isDocumentFile(file)) {
+    if (file.size === 0) {
+      return { valid: false, error: 'The selected document is empty.', durationSec: 0 };
+    }
+    if (file.size > MAX_DOCUMENT_BYTES) {
+      return {
+        valid: false,
+        error: 'Document exceeds the 4.2 MB upload limit. Please upload a smaller .pdf, .docx, or .txt file.',
+        durationSec: 0,
+      };
+    }
+    if (ext === '.txt' || file.type === 'text/plain') {
+      const content = await file.text().catch(() => '');
+      if (!content.trim()) {
+        return {
+          valid: false,
+          error: 'The selected .txt file is empty. Please add your walkthrough details.',
+          durationSec: 0,
+        };
+      }
+    }
+    const inferredExt =
+      ext ||
+      (file.type === 'application/pdf' ? '.pdf' : file.type === DOCX_MIME ? '.docx' : '.txt');
+    return {
+      valid: true,
+      durationSec: 0,
+      fileKind: 'document',
+      extension: inferredExt,
+    };
+  }
+
   const isMediaMime = file.type.startsWith('video/') || file.type.startsWith('audio/');
   if (!isMediaMime && !ALLOWED_EXTENSIONS.includes(ext)) {
     return {
       valid: false,
-      error: `Unsupported file type (${ext || file.type || 'unknown'}). Please upload .mp4, .webm, .mov, .mp3, or .wav.`,
+      error: `Unsupported file type (${ext || file.type || 'unknown'}). Please upload .mp4, .webm, .mov, .mp3, .wav, .pdf, .docx, or .txt.`,
       durationSec: 0,
     };
   }
@@ -90,7 +142,7 @@ export async function validateVideoFile(file) {
     };
   }
 
-  return { valid: true, durationSec };
+  return { valid: true, durationSec, fileKind: 'media', extension: ext };
 }
 
 function chooseMp3BitrateKbps(durationSec) {

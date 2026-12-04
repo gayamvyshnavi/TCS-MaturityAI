@@ -274,12 +274,17 @@ function AssessmentInner() {
       setVideoError(validation.error);
       return;
     }
-    setSelectedVideo({ file, durationSec: validation.durationSec });
+    setSelectedVideo({
+      file,
+      durationSec: validation.durationSec,
+      fileKind: validation.fileKind || 'media',
+      extension: validation.extension || '',
+    });
   };
 
   const handleVideoAssessmentSubmit = async () => {
     if (!selectedVideo?.file) {
-      setVideoError('Please select or drop your walkthrough video first.');
+      setVideoError('Please select or drop your walkthrough video or document (.pdf, .docx, or .txt) first.');
       return;
     }
     if (!guidelinesAck) {
@@ -288,39 +293,51 @@ function AssessmentInner() {
     }
 
     setVideoError(null);
+    const isDocument = selectedVideo.fileKind === 'document';
     try {
-      setProcessingStage('extracting');
-      const { blob, filename } = await extractSpeechAudioBlob(
-        selectedVideo.file,
-        selectedVideo.durationSec
-      );
-
-      setProcessingStage('analyzing');
       const formData = new FormData();
-      formData.append('audio', blob, filename);
       formData.append('framework', framework);
       formData.append(
         'projectName',
         customProjectName.trim() || fwMeta.label
       );
 
-      const res = await fetch('/api/assessments/from-audio', {
+      if (isDocument) {
+        setProcessingStage('analyzing');
+        formData.append('document', selectedVideo.file, selectedVideo.file.name);
+      } else {
+        setProcessingStage('extracting');
+        const { blob, filename } = await extractSpeechAudioBlob(
+          selectedVideo.file,
+          selectedVideo.durationSec
+        );
+        setProcessingStage('analyzing');
+        formData.append('audio', blob, filename);
+      }
+
+      const endpoint = isDocument
+        ? '/api/assessments/from-document'
+        : '/api/assessments/from-audio';
+
+      const res = await fetch(endpoint, {
         method: 'POST',
         body: formData,
       });
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.message || 'Failed to evaluate video assessment.');
+        throw new Error(
+          data.message || `Failed to evaluate ${isDocument ? 'document' : 'video'} assessment (HTTP ${res.status}).`
+        );
       }
 
       setProcessingStage('generating');
       exitFullscreen();
       router.push(`/report/${data.assessment.id}`);
     } catch (err) {
-      console.error('[VideoAssessment] Error:', err);
+      console.error('[WalkthroughAssessment] Error:', err);
       setProcessingStage(null);
-      setVideoError(err.message || 'Error processing video. Please try again.');
+      setVideoError(err.message || `Error processing ${isDocument ? 'document' : 'video'}. Please try again.`);
     }
   };
 
@@ -643,17 +660,23 @@ function AssessmentInner() {
     );
   }
 
-  // ─── GUIDED VIDEO ASSESSMENT MODE (default before assessment starts) ──────
+  // ─── GUIDED VIDEO / DOCUMENT ASSESSMENT MODE (default before assessment starts) ──────
   if (assessmentMode === 'video') {
+    const isDocumentSelected = selectedVideo?.fileKind === 'document';
     const stageMessages = {
       extracting: {
         title: 'Optimizing Audio Track…',
         desc: 'Extracting speech audio from your video locally so upload is fast and lightweight.',
       },
-      analyzing: {
-        title: 'Analyzing Walkthrough & Mapping Criteria…',
-        desc: 'Evaluating your recording across all 5 maturity domains in the backend.',
-      },
+      analyzing: isDocumentSelected
+        ? {
+            title: 'Analyzing Document & Mapping Criteria…',
+            desc: `Extracting text and evaluating your document across all 5 ${framework} maturity domains.`,
+          }
+        : {
+            title: 'Analyzing Walkthrough & Mapping Criteria…',
+            desc: 'Evaluating your recording across all 5 maturity domains in the backend.',
+          },
       generating: {
         title: 'Finalizing Maturity Score Report…',
         desc: 'Redirecting directly to your assessment report.',
@@ -673,7 +696,7 @@ function AssessmentInner() {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', marginBottom: '20px' }}>
           <div>
             <div style={{ fontSize: '0.7rem', fontWeight: 800, letterSpacing: '0.12em', color: fwMeta.color, textTransform: 'uppercase', marginBottom: '4px' }}>
-              {fwMeta.label} · Automated Video Evaluation
+              {fwMeta.label} · Automated Video &amp; Document Evaluation
             </div>
             <h1 style={{ fontSize: '1.65rem', fontWeight: 900, color: 'var(--text-primary)', letterSpacing: '-0.03em', margin: 0 }}>
               Upload Assessment Walkthrough
@@ -735,7 +758,7 @@ function AssessmentInner() {
           <input
             ref={fileInputRef}
             type="file"
-            accept="video/mp4,video/webm,video/quicktime,video/x-matroska,audio/*"
+            accept="video/mp4,video/webm,video/quicktime,video/x-matroska,audio/*,.pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.txt,text/plain"
             style={{ display: 'none' }}
             onChange={(e) => handleVideoFileSelection(e.target.files?.[0])}
             disabled={Boolean(processingStage)}
@@ -769,16 +792,18 @@ function AssessmentInner() {
                   {selectedVideo.file.name}
                 </div>
                 <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                  {(selectedVideo.file.size / (1024 * 1024)).toFixed(2)} MB · {formatDuration(selectedVideo.durationSec)} · Click to replace video
+                  {isDocumentSelected
+                    ? `${(selectedVideo.file.size / (1024 * 1024)).toFixed(2)} MB · Document (${(selectedVideo.extension || '').replace('.', '').toUpperCase() || 'FILE'}) · Click to replace file`
+                    : `${(selectedVideo.file.size / (1024 * 1024)).toFixed(2)} MB · ${formatDuration(selectedVideo.durationSec)} · Click to replace file`}
                 </div>
               </div>
             ) : (
               <div>
                 <div style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '4px' }}>
-                  Click to choose a video or drag &amp; drop here
+                  Click to choose a file or drag &amp; drop here
                 </div>
                 <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                  Supports .mp4, .webm, .mov (or .mp3 / .wav) up to 250 MB
+                  Supports .mp4, .webm, .mov, .mp3, .wav (up to 250 MB) or .pdf, .docx, .txt (up to 4.2 MB)
                 </div>
               </div>
             )}
@@ -794,7 +819,7 @@ function AssessmentInner() {
               style={{ marginTop: '3px' }}
             />
             <span>
-              I have reviewed the guidelines above and confirmed my video clearly covers the 5 {framework} domains, tools used, and AI adoption depth.
+              I have reviewed the guidelines above and confirmed my upload clearly covers the 5 {framework} domains, tools used, and AI adoption depth.
             </span>
           </label>
 
@@ -851,7 +876,7 @@ function AssessmentInner() {
                 }}
               >
                 <span className="material-icons" style={{ fontSize: '1.15rem' }}>auto_awesome</span>
-                Upload Video &amp; Generate Report →
+                {isDocumentSelected ? 'Upload Document & Generate Report →' : 'Upload Video & Generate Report →'}
               </button>
 
               <button
