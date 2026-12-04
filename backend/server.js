@@ -1143,6 +1143,7 @@ import { extractTextFromDocument, DocumentExtractionError } from './documentExtr
 import { mapTranscriptToAssessment } from './transcriptMapper.js';
 
 const app = express();
+app.set('trust proxy', 1); // Required behind Vercel/reverse proxies for express-rate-limit
 const PORT = process.env.PORT || 3001;
 
 // In-memory upload handler sized to fit Vercel Serverless 4.5 MB request payload limit
@@ -1251,6 +1252,15 @@ async function requireAdmin(req, res, next) {
 // ──────────────────────────────────────────────────────────────────
 // SYSTEM & HEALTH ENDPOINTS
 // ──────────────────────────────────────────────────────────────────
+
+// GET / — Root status response so direct visits to backend URL don't show "Cannot GET /"
+app.get('/', (req, res) => {
+  return res.status(200).json({
+    status: 'ok',
+    service: 'TCS SEL Maturity Assessment API',
+    health: '/api/health',
+  });
+});
 
 // GET /api/health — Live database connectivity and environment diagnostics
 app.get('/api/health', async (req, res) => {

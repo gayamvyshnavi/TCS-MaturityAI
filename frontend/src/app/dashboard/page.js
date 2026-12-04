@@ -193,7 +193,8 @@ export default function Dashboard() {
         }}>
           <div style={{
             background: 'var(--bg-card)', border: '1px solid var(--border-subtle)',
-            borderRadius: '20px', padding: '40px', maxWidth: '700px', width: '100%',
+            borderRadius: '20px', padding: '40px', maxWidth: '720px', width: '100%',
+            maxHeight: '90vh', overflowY: 'auto',
             boxShadow: '0 24px 80px rgba(0,0,0,0.7)',
           }}>
             <div style={{ textAlign: 'center', marginBottom: '32px' }}>
@@ -207,11 +208,14 @@ export default function Dashboard() {
 
             <div className="row g-3">
               {Object.entries(FRAMEWORK_CONFIG).map(([key, fw]) => (
-                <div className="col-md-6" key={key}>
+                <div className="col-md-6 d-flex" key={key}>
                   <button
                     onClick={() => handleFrameworkSelect(key)}
                     style={{
-                      width: '100%', background: 'var(--bg-elevated)',
+                      width: '100%', height: '100%',
+                      display: 'flex', flexDirection: 'column',
+                      justifyContent: 'flex-start', alignItems: 'stretch',
+                      background: 'var(--bg-elevated)',
                       border: `1px solid ${fw.color}40`,
                       borderTop: `3px solid ${fw.color}`,
                       borderRadius: '14px', padding: '24px', cursor: 'pointer',
@@ -219,7 +223,7 @@ export default function Dashboard() {
                       position: 'relative', overflow: 'hidden',
                     }}
                     onMouseEnter={e => { e.currentTarget.style.transform = 'translateY(-3px)'; e.currentTarget.style.boxShadow = `0 12px 32px ${fw.bgGlow}`; e.currentTarget.style.borderColor = fw.color; }}
-                    onMouseLeave={e => { e.currentTarget.style.transform = 'translateY(0)'; e.currentTarget.style.boxShadow = 'none'; e.currentTarget.style.borderColor = `${fw.color}40`; }}
+                    onMouseLeave={e => { e.currentTarget.style.transform = 'translateY(0)'; e.currentTarget.style.boxShadow = 'none'; e.currentTarget.style.borderColor = `${fw.color}40`; e.currentTarget.style.borderTopColor = fw.color; }}
                   >
                     <div style={{ position: 'absolute', top: 0, right: 0, width: '120px', height: '120px', background: `radial-gradient(circle at top right, ${fw.bgGlow} 0%, transparent 70%)`, pointerEvents: 'none' }} />
                     <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '12px' }}>
@@ -232,12 +236,12 @@ export default function Dashboard() {
                       </div>
                     </div>
                     <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.6, margin: '0 0 14px' }}>{fw.desc}</p>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginBottom: '14px' }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', marginBottom: '16px' }}>
                       {fw.domains.map(d => (
                         <span key={d} style={{ fontSize: '0.68rem', fontWeight: 600, color: fw.color, background: `${fw.color}15`, border: `1px solid ${fw.color}25`, borderRadius: '100px', padding: '2px 8px' }}>{d}</span>
                       ))}
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 'auto', paddingTop: '4px' }}>
                       <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontWeight: 600 }}>{fw.duration}</span>
                       <span style={{ fontSize: '0.82rem', fontWeight: 700, color: fw.color, display: 'flex', alignItems: 'center', gap: '4px' }}>
                         Select <span className="material-icons" style={{ fontSize: '1rem' }}>arrow_forward</span>

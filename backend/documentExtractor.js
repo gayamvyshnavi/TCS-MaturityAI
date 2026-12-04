@@ -5,9 +5,6 @@
  * used for video walkthrough transcripts.
  */
 
-import { PDFParse } from 'pdf-parse';
-import mammoth from 'mammoth';
-
 export class DocumentExtractionError extends Error {
   constructor(message, { status = 400, code = 'DOCUMENT_ERROR' } = {}) {
     super(message);
@@ -65,6 +62,8 @@ export async function extractTextFromDocument(buffer, { filename = '', mimeType 
 
   if (kind === 'docx') {
     try {
+      const mammothMod = await import('mammoth');
+      const mammoth = mammothMod.default || mammothMod;
       const parsed = await mammoth.extractRawText({ buffer });
       const text = String(parsed?.value || '').trim();
 
@@ -115,9 +114,10 @@ export async function extractTextFromDocument(buffer, { filename = '', mimeType 
     };
   }
 
-  // PDF extraction via pdf-parse v2
+  // PDF extraction via pdf-parse v2 (lazy-loaded to avoid cold-start overhead on non-PDF routes)
   let parser;
   try {
+    const { PDFParse } = await import('pdf-parse');
     parser = new PDFParse({ data: buffer });
     const parsed = await parser.getText();
     const text = String(parsed?.text || '').trim();

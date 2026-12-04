@@ -15,7 +15,11 @@ import bcrypt from 'bcryptjs';
 import pkg from 'pg';
 import { createClient } from '@supabase/supabase-js';
 
-const { Pool } = pkg;
+const { Pool, types } = pkg;
+
+// Ensure node-postgres parses TIMESTAMP WITHOUT TIME ZONE (OID 1114) as UTC
+// so clients always receive an unambiguous UTC ISO string rather than local-shifted time.
+types.setTypeParser(1114, (str) => (str ? `${str.replace(' ', 'T')}Z` : str));
 
 function cleanValue(val) {
   if (val === undefined || val === null) return '';
@@ -32,6 +36,17 @@ function parseJsonField(val, fallback) {
     }
   }
   return val;
+}
+
+function normalizeUtcTimestamp(val) {
+  if (val == null) return val;
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val.toISOString();
+  const s = String(val).trim();
+  if (!s) return s;
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) {
+    return `${s.replace(' ', 'T')}Z`;
+  }
+  return s;
 }
 
 // ----------------------------------------------------------------------------
@@ -137,7 +152,7 @@ function mapUserSummary(u) {
     businessGroup: u.business_group || '',
     employeeId:    u.employee_id || '',
     account:       u.account || '',
-    createdAt:     u.created_at,
+    createdAt:     normalizeUtcTimestamp(u.created_at),
   };
 }
 
@@ -308,10 +323,11 @@ export async function getUsers() {
       business_group: u.business_group ?? null,
       employee_id:    u.employee_id ?? null,
       account:        u.account ?? null,
-      created_at:     u.created_at,
+      created_at:     normalizeUtcTimestamp(u.created_at),
     }));
   }
-  return query('SELECT id, email, role, name, full_name, business_group, employee_id, account, created_at FROM users ORDER BY created_at DESC');
+  const rows = await query('SELECT id, email, role, name, full_name, business_group, employee_id, account, created_at FROM users ORDER BY created_at DESC');
+  return rows.map((u) => ({ ...u, created_at: normalizeUtcTimestamp(u.created_at) }));
 }
 
 export async function createUser(email, password, extraData = {}) {
@@ -709,8 +725,8 @@ function parseAssessmentRow(row) {
     remarks:         row.remarks,
     remarksProvider: row.remarks_provider,
     feedback:        parseJsonField(row.feedback, null),
-    createdAt:       row.created_at,
-    updatedAt:       row.updated_at
+    createdAt:       normalizeUtcTimestamp(row.created_at),
+    updatedAt:       normalizeUtcTimestamp(row.updated_at)
   };
 }
 
@@ -719,13 +735,20 @@ function parseAssessmentRow(row) {
 // ============================================================================
 
 export async function getFeedback() {
+  let rows;
   if (useSupabaseHttp) {
-    return assertSb(
+    rows = assertSb(
       await supabase.from('feedback').select('*').order('created_at', { ascending: false }),
       'getFeedback'
     ) || [];
+  } else {
+    rows = await query('SELECT * FROM feedback ORDER BY created_at DESC');
   }
-  return query('SELECT * FROM feedback ORDER BY created_at DESC');
+  return rows.map((f) => ({
+    ...f,
+    created_at: normalizeUtcTimestamp(f.created_at),
+    updated_at: normalizeUtcTimestamp(f.updated_at),
+  }));
 }
 
 export async function saveFeedback(feedbackData) {
@@ -1098,8 +1121,8 @@ function parseReportRow(row) {
     promptVersion:    row.prompt_version,
     reportJson:       parseJsonField(row.report_json, null),
     generationStatus: row.generation_status,
-    createdAt:        row.created_at,
-    updatedAt:        row.updated_at,
+    createdAt:        normalizeUtcTimestamp(row.created_at),
+    updatedAt:        normalizeUtcTimestamp(row.updated_at),
   };
 }
 
@@ -1117,7 +1140,7 @@ function parseTranscriptRow(row) {
     segmentsJson:    parseJsonField(row.segments_json, []),
     whisperProvider: row.whisper_provider || '',
     whisperModel:    row.whisper_model || '',
-    createdAt:       row.created_at,
+    createdAt:       normalizeUtcTimestamp(row.created_at),
   };
 }
 

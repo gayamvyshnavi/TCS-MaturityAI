@@ -38,11 +38,22 @@ export function AuthProvider({ children }) {
     checkUserLoggedIn();
   }, []);
 
+  const parseJsonResponse = async (res) => {
+    const text = await res.text();
+    if (!text) return {};
+    try {
+      return JSON.parse(text);
+    } catch {
+      const preview = text.trim().split('\n')[0].slice(0, 120);
+      return { success: false, message: `Server error (${res.status}): ${preview}` };
+    }
+  };
+
   const checkUserLoggedIn = async () => {
     try {
       const res = await fetch('/api/auth/me');
-      if (res.ok) {
-        const data = await res.json();
+      const data = await parseJsonResponse(res);
+      if (res.ok && data && 'user' in data) {
         setUser(data.user);
         if (data.token) {
           sessionStorage.setItem('token', data.token);
@@ -67,7 +78,7 @@ export function AuthProvider({ children }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password })
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok || data.success === false) {
         return { success: false, message: data.message || 'Login failed' };
       }
@@ -90,7 +101,7 @@ export function AuthProvider({ children }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, password, ...extraData })
       });
-      const data = await res.json();
+      const data = await parseJsonResponse(res);
       if (!res.ok || data.success === false) {
         return { success: false, message: data.message || 'Signup failed' };
       }
