@@ -211,6 +211,9 @@ export async function extractTextFromDocument(buffer, { filename = '', mimeType 
   let parser;
   try {
     ensurePdfJsGlobals();
+    if (!globalThis.pdfjsWorker) {
+      globalThis.pdfjsWorker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
+    }
     const { PDFParse } = await import('pdf-parse');
     parser = new PDFParse({ data: buffer });
     const parsed = await parser.getText();
