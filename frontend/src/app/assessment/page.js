@@ -803,7 +803,7 @@ function AssessmentInner() {
                   Click to choose a file or drag &amp; drop here
                 </div>
                 <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                  Supports .mp4, .webm, .mov, .mp3, .wav (up to 250 MB) or .pdf, .docx, .txt (up to 4.2 MB)
+                  Supports .mp4, .webm, .mov, .mp3, .wav (up to 25 MB) or .pdf, .docx, .txt (up to 4.2 MB)
                 </div>
               </div>
             )}

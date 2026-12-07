@@ -1811,6 +1811,44 @@ app.post('/api/feedback', requireAuth, async (req, res) => {
 // REMARKS ENDPOINTS (AI INSIGHTS GENERATION)
 // ──────────────────────────────────────────────────────────────────
 
+/**
+ * Partition framework questions into per-area strengths (L3+) and priority gaps (L0-L2),
+ * sorted by severity so L0/L1 practices precede L2 practices.
+ */
+function extractStrengthsAndGapsByArea(areas, questions, answers) {
+  const strengthBuckets = {};
+  const gapBuckets = {};
+  for (const area of areas) {
+    strengthBuckets[area] = [];
+    gapBuckets[area] = [];
+  }
+
+  for (const q of questions) {
+    if (!strengthBuckets[q.area]) continue;
+    const ans = answers?.[q.id] ?? answers?.[String(q.id)];
+    const parsed = ans?.level !== null && ans?.level !== undefined ? parseInt(ans.level, 10) : 0;
+    const lvl = Number.isNaN(parsed) ? 0 : parsed;
+    if (lvl >= 3) {
+      strengthBuckets[q.area].push({ practice: q.practice, level: lvl });
+    } else if (lvl <= 2) {
+      gapBuckets[q.area].push({ practice: q.practice, level: lvl });
+    }
+  }
+
+  const strengths = {};
+  const gaps = {};
+  for (const area of areas) {
+    strengths[area] = strengthBuckets[area]
+      .sort((a, b) => b.level - a.level)
+      .map(item => item.practice);
+    gaps[area] = gapBuckets[area]
+      .sort((a, b) => a.level - b.level)
+      .map(item => item.practice);
+  }
+
+  return { strengths, gaps };
+}
+
 // Offline Rule-Based Generator (fallback/offline)
 function generateExpertRemarks(scores, answers, questions) {
   const areaMaturities = {};
@@ -1825,25 +1863,11 @@ function generateExpertRemarks(scores, answers, questions) {
     areaMaturities[area] = { score, classification };
   }
 
-  const strengths = {};
-  const gaps = {};
-  for (const area of ['Requirements', 'Architecture', 'Development', 'Testing', 'Deployment']) {
-    strengths[area] = [];
-    gaps[area] = [];
-  }
-
-  for (const qId in answers) {
-    const ans = answers[qId];
-    const q = questions.find(question => question.id === parseInt(qId));
-    if (q) {
-      const level = parseInt(ans.level) || 0;
-      if (level >= 3) {
-        strengths[q.area].push(q.practice);
-      } else if (level <= 1) {
-        gaps[q.area].push(q.practice);
-      }
-    }
-  }
+  const { strengths, gaps } = extractStrengthsAndGapsByArea(
+    ['Requirements', 'Architecture', 'Development', 'Testing', 'Deployment'],
+    questions,
+    answers
+  );
 
   const getFallbackText = (area) => {
     const topStrengths = strengths[area] || [];
@@ -2234,23 +2258,7 @@ async function callAIForDocument(prompt, settings) {
     // Shared helper: compute strengths/gaps, generate AI or expert report, and persist to assessment_reports
     async function generateAndPersistReport({ assessmentId, framework, scores, answers, questions, settings, fwCfg, callAIOverride }) {
       const aiCaller = callAIOverride || callAIForReport;
-      const strengths = {};
-      const gaps = {};
-      for (const area of fwCfg.areas) {
-        strengths[area] = [];
-        gaps[area] = [];
-      }
-
-      questions.forEach(q => {
-        const ans = answers[q.id] || answers[String(q.id)];
-        if (ans && ans.level !== null && ans.level !== undefined) {
-          const lvl = parseInt(ans.level, 10);
-          if (!isNaN(lvl)) {
-            if (lvl >= 3) strengths[q.area]?.push(q.practice);
-            else if (lvl <= 1) gaps[q.area]?.push(q.practice);
-          }
-        }
-      });
+      const { strengths, gaps } = extractStrengthsAndGapsByArea(fwCfg.areas, questions, answers);
 
       const activeProvider = settings.activeAIProvider || 'expert';
 

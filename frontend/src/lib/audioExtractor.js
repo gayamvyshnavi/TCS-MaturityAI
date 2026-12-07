@@ -6,7 +6,7 @@
 
 import { Mp3Encoder } from '@breezystack/lamejs';
 
-const MAX_RAW_VIDEO_BYTES = 250 * 1024 * 1024; // 250 MB raw file cap for browser memory safety
+const MAX_RAW_VIDEO_BYTES = 25 * 1024 * 1024; // 25 MB raw file cap for browser memory safety
 const MAX_VERCEL_AUDIO_BYTES = 4.2 * 1024 * 1024; // 4.2 MB target (< 4.5 MB Vercel cap)
 const MAX_DOCUMENT_BYTES = 4.2 * 1024 * 1024; // 4.2 MB target (< 4.5 MB Vercel cap)
 const TARGET_SAMPLE_RATE = 16000;
@@ -121,7 +121,7 @@ export async function validateVideoFile(file) {
   if (file.size > MAX_RAW_VIDEO_BYTES) {
     return {
       valid: false,
-      error: 'Video file exceeds the 250 MB browser processing limit. Please trim or compress the video.',
+      error: 'Video file exceeds the 25 MB browser processing limit. Please trim or compress the video.',
       durationSec: 0,
     };
   }
@@ -137,7 +137,7 @@ export async function validateVideoFile(file) {
   if (durationSec > 20 * 60) {
     return {
       valid: false,
-      error: 'Recording exceeds 20 minutes. Please keep the walkthrough concise (3–10 minutes recommended).',
+      error: 'Recording exceeds 20 minutes. Please keep the walkthrough concise (3–4 minutes recommended).',
       durationSec,
     };
   }

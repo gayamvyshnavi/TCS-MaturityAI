@@ -531,37 +531,53 @@ export default function Report({ params }) {
       ))
     : [];
 
-  let toolCoveredTasksCount = 0;
-  const distribution = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
-  const strengths = [];
-  const gaps = [];
+  const computePracticeMetrics = (qsList, answersMap) => {
+    const dist = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
+    let toolCovered = 0;
+    const toolSet = new Set();
+    const strengthItems = [];
+    const gapItems = [];
 
-  if (assessment && questions.length > 0) {
-    questions.forEach(q => {
-      const ans = assessment.answers?.[q.id] || assessment.answers?.[String(q.id)];
-      const level = ans?.level != null ? parseInt(ans.level) : 0;
-      distribution[level]++;
-      
-      const hasTools = ans && (
-        (Array.isArray(ans.toolsUsed) && ans.toolsUsed.filter(Boolean).length > 0) ||
-        (typeof ans.toolsUsed === 'string' && ans.toolsUsed.trim() !== '')
-      );
-      if (hasTools) {
-        toolCoveredTasksCount++;
+    qsList.forEach(q => {
+      const ans = answersMap?.[q.id] || answersMap?.[String(q.id)];
+      const parsedLevel = ans?.level != null ? parseInt(ans.level, 10) : 0;
+      const level = Number.isNaN(parsedLevel) ? 0 : Math.min(5, Math.max(0, parsedLevel));
+      dist[level]++;
+
+      const tools = Array.isArray(ans?.toolsUsed)
+        ? ans.toolsUsed.filter(Boolean)
+        : (typeof ans?.toolsUsed === 'string' && ans.toolsUsed.trim() !== '' ? [ans.toolsUsed.trim()] : []);
+      if (tools.length > 0) {
+        toolCovered++;
+        tools.forEach(t => toolSet.add(t));
       }
 
-      const item = {
-        area: q.area,
-        subArea: q.subArea,
-        practice: q.practice,
-        level: level
-      };
-      if (level >= 3) strengths.push(item);
-      if (level <= 1) gaps.push(item);
+      const item = { area: q.area, subArea: q.subArea, practice: q.practice, level };
+      if (level >= 3) strengthItems.push(item);
+      // Include L0, L1, and L2 (< L3 Supervised threshold) as priority gaps, ordered most critical first
+      if (level <= 2) gapItems.push(item);
     });
-    strengths.sort((a, b) => b.level - a.level);
-    gaps.sort((a, b) => a.level - b.level);
-  }
+
+    strengthItems.sort((a, b) => b.level - a.level);
+    gapItems.sort((a, b) => a.level - b.level);
+
+    return { dist, toolCovered, uniqueTools: Array.from(toolSet), strengthItems, gapItems };
+  };
+
+  const overallMetrics = assessment && questions.length > 0
+    ? computePracticeMetrics(questions, assessment.answers)
+    : {
+        dist: { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 },
+        toolCovered: 0,
+        uniqueTools: [],
+        strengthItems: [],
+        gapItems: []
+      };
+
+  const toolCoveredTasksCount = overallMetrics.toolCovered;
+  const distribution = overallMetrics.dist;
+  const strengths = overallMetrics.strengthItems;
+  const gaps = overallMetrics.gapItems;
 
   const toolCoveragePercent = questions.length > 0
     ? Math.round((toolCoveredTasksCount / questions.length) * 100)
@@ -1266,36 +1282,16 @@ export default function Report({ params }) {
           ? questions.filter(q => q.area === selectedDomain)
           : questions;
         const totalQs    = activeQs.length;
-        const activeDist = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
-        let activeToolCovered = 0;
-        const activeToolSet   = new Set();
-        const activeStrengths = [];
-        const activeGaps      = [];
+        const activeMetrics = selectedDomain
+          ? computePracticeMetrics(activeQs, assessment.answers)
+          : overallMetrics;
+        const activeDist        = activeMetrics.dist;
+        const activeToolCovered = activeMetrics.toolCovered;
+        const activeStrengths   = activeMetrics.strengthItems;
+        const activeGaps        = activeMetrics.gapItems;
 
-        activeQs.forEach(q => {
-          const ans   = assessment.answers?.[q.id] || assessment.answers?.[String(q.id)];
-          const level = ans?.level != null ? parseInt(ans.level) : 0;
-          activeDist[level]++;
-          const hasTools = ans && (
-            (Array.isArray(ans.toolsUsed) && ans.toolsUsed.filter(Boolean).length > 0) ||
-            (typeof ans.toolsUsed === 'string' && ans.toolsUsed.trim() !== '')
-          );
-          if (hasTools) {
-            activeToolCovered++;
-            const tools = Array.isArray(ans.toolsUsed)
-              ? ans.toolsUsed.filter(Boolean)
-              : [ans.toolsUsed.trim()];
-            tools.forEach(t => activeToolSet.add(t));
-          }
-          const item = { area: q.area, subArea: q.subArea, practice: q.practice, level };
-          if (level >= 3) activeStrengths.push(item);
-          if (level <= 1) activeGaps.push(item);
-        });
-        activeStrengths.sort((a, b) => b.level - a.level);
-        activeGaps.sort((a, b) => a.level - b.level);
-
-        const activeToolPct    = totalQs > 0 ? Math.round((activeToolCovered / totalQs) * 100) : 0;
-        const activeUniqueTools = Array.from(activeToolSet);
+        const activeToolPct     = totalQs > 0 ? Math.round((activeToolCovered / totalQs) * 100) : 0;
+        const activeUniqueTools = activeMetrics.uniqueTools;
 
         const distColors = { 0: '#94a3b8', 1: '#f59e0b', 2: '#06b6d4', 3: '#2469bc', 4: '#10b981', 5: '#d946ef' };
         const levelNames = { 0: 'Traditional', 1: 'Assisted', 2: 'Delegated', 3: 'Supervised', 4: 'Autonomous', 5: 'Agentic' };
@@ -1417,6 +1413,20 @@ export default function Report({ params }) {
                                 </div>
                               </div>
                             </div>
+                            <span
+                              style={{
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                color: '#f43f5e',
+                                background: 'rgba(244, 63, 94, 0.1)',
+                                border: '1px solid rgba(244, 63, 94, 0.25)',
+                                borderRadius: '999px',
+                                padding: '2px 8px',
+                                flexShrink: 0
+                              }}
+                            >
+                              L{g.level}
+                            </span>
                           </div>
                         ))}
                       </div>

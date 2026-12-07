@@ -122,7 +122,7 @@ export default function VideoGuidelines({ framework = 'SDLC', accentColor = '#24
       </div>
 
       <p style={{ fontSize: '0.84rem', color: 'var(--text-secondary)', lineHeight: 1.65, marginBottom: '16px' }}>
-        Upload a <strong style={{ color: 'var(--text-primary)' }}>3–10 minute</strong> walkthrough video/audio recording or a <strong style={{ color: 'var(--text-primary)' }}>.pdf / .docx / .txt</strong> document explaining how your team currently works across each domain. Our backend automatically maps your upload to the assessment criteria and generates your maturity report directly — <strong style={{ color: 'var(--text-primary)' }}>no manual questionnaire needed</strong>.
+        Upload a <strong style={{ color: 'var(--text-primary)' }}>3–4 minute</strong> walkthrough video/audio recording or a <strong style={{ color: 'var(--text-primary)' }}>.pdf / .docx / .txt</strong> document explaining how your team currently works across each domain. Our backend automatically maps your upload to the assessment criteria and generates your maturity report directly — <strong style={{ color: 'var(--text-primary)' }}>no manual questionnaire needed</strong>.
       </p>
 
       {showSample && (
@@ -210,7 +210,7 @@ export default function VideoGuidelines({ framework = 'SDLC', accentColor = '#24
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
           <span className="material-icons" style={{ fontSize: '0.95rem', color: accentColor }}>schedule</span>
-          Video/audio: 3–10 mins (max 250 MB) · .pdf / .docx / .txt: max 4.2 MB
+          Video/audio: 3–4 mins (max 25 MB) · .pdf / .docx / .txt: max 4.2 MB
         </span>
       </div>
     </div>
